@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import '../models/client.dart';
+import '../utils/constants.dart';
 
 /// Widget réutilisable pour afficher une ligne de client dans une liste
-/// Requirements: 4.2
+/// Affiche dette (rouge), crédit (bleu) ou à jour (vert)
 class ClientTile extends StatelessWidget {
   final Client client;
   final VoidCallback? onTap;
@@ -24,7 +25,27 @@ class ClientTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hasDebt = client.totalDebt > 0;
+    // Déterminer le statut et les couleurs
+    final Color statusColor;
+    final Color bgColor;
+    final String statusText;
+
+    if (client.hasDebt) {
+      // Client doit de l'argent
+      statusColor = WaveColors.error;
+      bgColor = Colors.red.shade100;
+      statusText = 'Dette: ${_formatAmount(client.debtAmount)}';
+    } else if (client.hasCredit) {
+      // Client a un crédit (argent chez l'agent)
+      statusColor = WaveColors.primary;
+      bgColor = Colors.blue.shade100;
+      statusText = 'Crédit: ${_formatAmount(client.creditAmount)}';
+    } else {
+      // Client à jour
+      statusColor = WaveColors.success;
+      bgColor = Colors.green.shade100;
+      statusText = 'À jour';
+    }
 
     return GestureDetector(
       onTap: onTap,
@@ -49,9 +70,7 @@ class ClientTile extends StatelessWidget {
               width: 40,
               height: 40,
               decoration: BoxDecoration(
-                color: hasDebt
-                    ? Colors.orange.shade100
-                    : Colors.green.shade100,
+                color: bgColor,
                 borderRadius: BorderRadius.circular(20),
               ),
               child: Center(
@@ -62,9 +81,7 @@ class ClientTile extends StatelessWidget {
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 16,
-                    color: hasDebt
-                        ? Colors.orange.shade800
-                        : Colors.green.shade800,
+                    color: statusColor,
                   ),
                 ),
               ),
@@ -93,16 +110,16 @@ class ClientTile extends StatelessWidget {
                 ],
               ),
             ),
-            // Dette ou statut
+            // Statut (dette/crédit/à jour)
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
-                  hasDebt ? 'Dette: ${_formatAmount(client.totalDebt)}' : 'À jour',
+                  statusText,
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: 13,
-                    color: hasDebt ? Colors.red.shade700 : Colors.green.shade700,
+                    color: statusColor,
                   ),
                 ),
               ],

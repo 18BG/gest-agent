@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// Constantes de l'application Wave Agent
+/// Constantes de l'application Gest'Agent
 class AppConstants {
   // Empêcher l'instanciation
   AppConstants._();
@@ -10,24 +10,24 @@ class AppConstants {
   /// Pour Android emulator: http://10.0.2.2:8090
   /// Pour production: remplacer par l'URL du serveur
 //  static const String pocketbaseUrl = 'http://10.0.2.2:8090';
-  static const String pocketbaseUrl = 'https://agent.relais.dev';
+static const String pocketbaseUrl = 'https://agent.relais.dev';
   /// Seuil de dette pour déclencher une notification (en FCFA)
   static const double debtThreshold = 50000;
 }
 
-/// Palette de couleurs Wave Agent
-/// Design sobre: bleu Wave, gris, blanc
+/// Palette de couleurs Gest'Agent
+/// Design sobre: bleu logo #1D4AA7, gris, blanc
 class WaveColors {
   WaveColors._();
 
-  /// Couleur principale Wave - Bleu #00A8E8
-  static const Color primary = Color(0xFF00A8E8);
+  /// Couleur principale Gest'Agent - Bleu #1D4AA7
+  static const Color primary = Color(0xFF1D4AA7);
   
   /// Couleur primaire foncée pour contraste
-  static const Color primaryDark = Color(0xFF0088C0);
+  static const Color primaryDark = Color(0xFF153A85);
   
   /// Couleur primaire claire pour backgrounds
-  static const Color primaryLight = Color(0xFFE0F4FC);
+  static const Color primaryLight = Color(0xFFE8EEF8);
 
   /// Blanc - fond principal
   static const Color white = Color(0xFFFFFFFF);

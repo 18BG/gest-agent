@@ -1,5 +1,5 @@
 name: gest_agent
-description: "Application simple pour agent Wave"
+description: "Gest'Agent - Gestion des opérations Mobile Money"
 publish_to: 'none'
 
 version: 1.0.0+1
@@ -31,6 +31,18 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^5.0.0
   glados: ^1.0.0
+  flutter_launcher_icons: ^0.14.3
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/logo.png"
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/logo.png"
+  remove_alpha_ios: true
 
 flutter:
   uses-material-design: true
+  
+  assets:
+    - assets/

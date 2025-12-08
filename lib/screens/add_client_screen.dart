@@ -46,7 +46,7 @@ class _AddClientScreenState extends State<AddClientScreen> {
         id: '', // Sera généré par PocketBase
         name: _nameController.text.trim(),
         phone: _phoneController.text.trim(),
-        totalDebt: 0.0, // Nouveau client sans dette
+        balance: 0.0, // Nouveau client sans dette ni crédit
         userId: userId,
         createdAt: DateTime.now(),
       );

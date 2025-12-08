@@ -39,7 +39,7 @@ class _WaveAgentAppState extends State<WaveAgentApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Wave Agent',
+      title: 'Gest\'Agent',
       debugShowCheckedModeBanner: false,
       theme: _buildTheme(),
       home: _buildHome(),

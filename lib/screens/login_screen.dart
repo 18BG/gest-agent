@@ -102,22 +102,15 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget _buildLogo() {
     return Column(
       children: [
-        Container(
-          width: 80,
-          height: 80,
-          decoration: BoxDecoration(
-            color: WaveColors.primary,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: const Icon(
-            Icons.waves,
-            size: 48,
-            color: WaveColors.white,
-          ),
+        // Logo de l'app
+        Image.asset(
+          'assets/logo-gest.png',
+          width: 100,
+          height: 100,
         ),
         const SizedBox(height: 16),
         const Text(
-          'Wave Agent',
+          'Gest\'Agent',
           style: TextStyle(
             fontSize: 28,
             fontWeight: FontWeight.bold,

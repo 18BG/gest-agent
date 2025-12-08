@@ -83,7 +83,7 @@ class NotificationService {
     await _showNotification(
       id: client.id.hashCode,
       title: 'Alerte dette élevée',
-      body: '${client.name} a une dette de ${_formatAmount(client.totalDebt)}',
+      body: '${client.name} a une dette de ${_formatAmount(client.debtAmount)}',
     );
 
     return true;
@@ -92,7 +92,7 @@ class NotificationService {
   /// Vérifie si un client doit déclencher une notification de dette
   /// Méthode pure pour faciliter les tests
   bool shouldNotifyForDebt(Client client) {
-    return client.totalDebt > debtThreshold;
+    return client.debtAmount > debtThreshold;
   }
 
   /// Affiche une notification locale
@@ -102,9 +102,9 @@ class NotificationService {
     required String body,
   }) async {
     const androidDetails = AndroidNotificationDetails(
-      'wave_agent_channel',
-      'Wave Agent',
-      channelDescription: 'Notifications pour l\'agent Wave',
+      'gest_agent_channel',
+      'Gest\'Agent',
+      channelDescription: 'Notifications Gest\'Agent',
       importance: Importance.high,
       priority: Priority.high,
     );

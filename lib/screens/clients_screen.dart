@@ -46,7 +46,7 @@ class _ClientsScreenState extends State<ClientsScreen> {
       final clients = await DatabaseService.instance.getClients();
       if (mounted) {
         // Tri explicite par dette décroissante (13.3)
-        final sortedClients = _sortByDebtDescending(clients);
+        final sortedClients = _sortByBalanceDescending(clients);
         setState(() {
           _allClients = sortedClients;
           _filteredClients = sortedClients;
@@ -71,7 +71,7 @@ class _ClientsScreenState extends State<ClientsScreen> {
   /// Maintient le tri par dette décroissante après filtrage (Requirement 4.2 - 13.3)
   void _filterClients(String query) {
     if (query.isEmpty) {
-      setState(() => _filteredClients = _sortByDebtDescending(_allClients));
+      setState(() => _filteredClients = _sortByBalanceDescending(_allClients));
       return;
     }
 
@@ -81,15 +81,16 @@ class _ClientsScreenState extends State<ClientsScreen> {
         return client.name.toLowerCase().contains(lowerQuery) ||
             client.phone.contains(query);
       }).toList();
-      _filteredClients = _sortByDebtDescending(filtered);
+      _filteredClients = _sortByBalanceDescending(filtered);
     });
   }
 
-  /// Trie les clients par dette décroissante (plus grande dette en premier)
+  /// Trie les clients par solde décroissant (plus grande dette en premier, puis crédits)
   /// Requirement 4.2 - 13.3
-  List<Client> _sortByDebtDescending(List<Client> clients) {
+  List<Client> _sortByBalanceDescending(List<Client> clients) {
     final sorted = List<Client>.from(clients);
-    sorted.sort((a, b) => b.totalDebt.compareTo(a.totalDebt));
+    // Trier par balance décroissante: dettes (+) en premier, puis crédits (-)
+    sorted.sort((a, b) => b.balance.compareTo(a.balance));
     return sorted;
   }
 

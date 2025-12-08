@@ -196,10 +196,10 @@ class _SignupScreenState extends State<SignupScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: 20),
-          const Icon(
-            Icons.person_add_outlined,
-            size: 64,
-            color: WaveColors.primary,
+          Image.asset(
+            'assets/logo-gest.png',
+            width: 80,
+            height: 80,
           ),
           const SizedBox(height: 24),
           const Text(

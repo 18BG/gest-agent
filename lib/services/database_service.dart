@@ -264,14 +264,21 @@ class DatabaseService {
     });
   }
 
-  /// Met à jour la dette d'un client
-  Future<void> updateClientDebt(String clientId, double newDebt) async {
+  /// Met à jour le solde d'un client
+  /// Positif = dette (client doit), Négatif = crédit (client a de l'argent)
+  Future<void> updateClientBalance(String clientId, double newBalance) async {
     return _withTimeout(() async {
       await _pb.collection('clients').update(
         clientId,
-        body: {'totalDebt': newDebt},
+        body: {'totalDebt': newBalance}, // PocketBase utilise encore 'totalDebt'
       );
     });
+  }
+
+  /// Alias pour compatibilité - utiliser updateClientBalance à la place
+  @Deprecated('Utiliser updateClientBalance à la place')
+  Future<void> updateClientDebt(String clientId, double newDebt) async {
+    return updateClientBalance(clientId, newDebt);
   }
 
   /// Supprime un client
@@ -304,11 +311,12 @@ class DatabaseService {
         body: payment.toJson(),
       );
 
-      // Récupérer le client et mettre à jour sa dette
+      // Récupérer le client et mettre à jour son solde
       final client = await getClient(payment.clientId);
       if (client != null) {
-        final newDebt = (client.totalDebt - payment.amount).clamp(0.0, double.infinity);
-        await updateClientDebt(payment.clientId, newDebt);
+        // Paiement réduit le solde (dette diminue ou crédit augmente)
+        final newBalance = client.balance - payment.amount;
+        await updateClientBalance(payment.clientId, newBalance);
       }
 
       return Payment.fromJson(record.toJson());

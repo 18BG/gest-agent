@@ -5,7 +5,6 @@ import '../models/operation.dart';
 import '../utils/constants.dart';
 import 'add_operation_screen.dart';
 import 'main_screen.dart';
-
 // Import pour DatabaseException
 export '../services/database_service.dart' show DatabaseException, DatabaseErrorType;
 

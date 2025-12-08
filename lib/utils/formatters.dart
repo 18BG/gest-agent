@@ -1,6 +1,6 @@
 import 'package:intl/intl.dart';
 
-/// Utilitaires de formatage pour l'application Wave Agent
+/// Utilitaires de formatage pour l'application Gest'Agent
 class Formatters {
   // Empêcher l'instanciation
   Formatters._();

@@ -7,14 +7,14 @@ extension ClientGenerator on Any {
   Generator<Client> get client => combine5(
         any.nonEmptyLetters,
         any.nonEmptyLetters,
-        any.positiveIntOrZero,
+        any.int,
         any.nonEmptyLetters,
         any.positiveIntOrZero,
-        (name, phone, debt, userId, timestamp) => Client(
+        (name, phone, balance, userId, timestamp) => Client(
           id: 'client_${timestamp.abs()}',
           name: name,
           phone: phone,
-          totalDebt: debt.toDouble(),
+          balance: balance.toDouble(),
           userId: userId,
           createdAt: DateTime.fromMillisecondsSinceEpoch(
             timestamp.abs() * 1000 + 1609459200000,
@@ -33,7 +33,7 @@ extension ClientGenerator on Any {
           id: 'client_${timestamp.abs()}',
           name: name,
           phone: phone,
-          totalDebt: debt.toDouble(),
+          balance: debt.toDouble(), // Positif = dette
           userId: userId,
           createdAt: DateTime.fromMillisecondsSinceEpoch(
             timestamp.abs() * 1000 + 1609459200000,
@@ -52,7 +52,7 @@ extension ClientGenerator on Any {
           id: 'client_${timestamp.abs()}',
           name: name,
           phone: phone,
-          totalDebt: debt.toDouble(),
+          balance: debt.toDouble(),
           userId: userId,
           createdAt: DateTime.fromMillisecondsSinceEpoch(
             timestamp.abs() * 1000 + 1609459200000,
@@ -73,14 +73,14 @@ void main() {
       'Property 9: Clients with debt above threshold should trigger notification',
       (client) {
         // La dette du client est au-dessus du seuil
-        expect(client.totalDebt > threshold, isTrue,
+        expect(client.debtAmount > threshold, isTrue,
             reason: 'Test precondition: client debt should be above threshold');
 
         // shouldNotifyForDebt doit retourner true
         final shouldNotify = notificationService.shouldNotifyForDebt(client);
         expect(shouldNotify, isTrue,
             reason:
-                'Client with debt ${client.totalDebt} > threshold $threshold should trigger notification');
+                'Client with debt ${client.debtAmount} > threshold $threshold should trigger notification');
       },
     );
 
@@ -88,7 +88,7 @@ void main() {
       'Property 9 (inverse): Clients with debt at or below threshold should NOT trigger notification',
       (client) {
         // La dette du client est en-dessous ou égale au seuil
-        expect(client.totalDebt <= threshold, isTrue,
+        expect(client.debtAmount <= threshold, isTrue,
             reason:
                 'Test precondition: client debt should be at or below threshold');
 
@@ -96,7 +96,7 @@ void main() {
         final shouldNotify = notificationService.shouldNotifyForDebt(client);
         expect(shouldNotify, isFalse,
             reason:
-                'Client with debt ${client.totalDebt} <= threshold $threshold should NOT trigger notification');
+                'Client with debt ${client.debtAmount} <= threshold $threshold should NOT trigger notification');
       },
     );
 
@@ -105,7 +105,7 @@ void main() {
         id: 'test_client',
         name: 'Test Client',
         phone: '77 000 00 00',
-        totalDebt: threshold,
+        balance: threshold, // Dette = seuil
         userId: 'user1',
         createdAt: DateTime.now(),
       );
@@ -120,7 +120,7 @@ void main() {
         id: 'test_client',
         name: 'Test Client',
         phone: '77 000 00 00',
-        totalDebt: threshold + 1,
+        balance: threshold + 1,
         userId: 'user1',
         createdAt: DateTime.now(),
       );
@@ -135,7 +135,7 @@ void main() {
         id: 'test_client',
         name: 'Test Client',
         phone: '77 000 00 00',
-        totalDebt: 0,
+        balance: 0,
         userId: 'user1',
         createdAt: DateTime.now(),
       );
@@ -143,6 +143,21 @@ void main() {
       final shouldNotify = notificationService.shouldNotifyForDebt(client);
       expect(shouldNotify, isFalse,
           reason: 'Zero debt should NOT trigger notification');
+    });
+
+    test('Client with credit (negative balance) should NOT trigger notification', () {
+      final client = Client(
+        id: 'test_client',
+        name: 'Test Client',
+        phone: '77 000 00 00',
+        balance: -10000, // Crédit, pas dette
+        userId: 'user1',
+        createdAt: DateTime.now(),
+      );
+
+      final shouldNotify = notificationService.shouldNotifyForDebt(client);
+      expect(shouldNotify, isFalse,
+          reason: 'Client with credit should NOT trigger debt notification');
     });
   });
 }
