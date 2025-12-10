@@ -3,12 +3,14 @@ class User {
   final String id;
   final String email;
   final String name;
+  final double? declaredCapital;
   final DateTime createdAt;
 
   User({
     required this.id,
     required this.email,
     required this.name,
+    this.declaredCapital,
     required this.createdAt,
   });
 
@@ -18,6 +20,7 @@ class User {
       id: json['id'] as String,
       email: json['email'] as String,
       name: json['name'] as String? ?? '',
+      declaredCapital: (json['declaredCapital'] as num?)?.toDouble(),
       createdAt: DateTime.parse(json['created'] as String),
     );
   }
@@ -28,8 +31,26 @@ class User {
       'id': id,
       'email': email,
       'name': name,
+      'declaredCapital': declaredCapital,
       'created': createdAt.toIso8601String(),
     };
+  }
+
+  /// Crée une copie avec des modifications
+  User copyWith({
+    String? id,
+    String? email,
+    String? name,
+    double? declaredCapital,
+    DateTime? createdAt,
+  }) {
+    return User(
+      id: id ?? this.id,
+      email: email ?? this.email,
+      name: name ?? this.name,
+      declaredCapital: declaredCapital ?? this.declaredCapital,
+      createdAt: createdAt ?? this.createdAt,
+    );
   }
 
   @override

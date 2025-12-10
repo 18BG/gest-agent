@@ -24,6 +24,8 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
   List<Operation> _clientOperations = [];
   bool _isLoading = true;
   bool _isPaymentFormVisible = false;
+  bool _isSubmittingPayment = false;
+  bool _isDeletingOperation = false;
   final TextEditingController _paymentController = TextEditingController();
   final _formKey = GlobalKey<FormState>();
 
@@ -102,6 +104,7 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
 
   /// Enregistre un paiement - peut créer un crédit si montant > dette
   Future<void> _submitPayment() async {
+    if (_isSubmittingPayment) return; // Éviter les clics multiples
     if (!_formKey.currentState!.validate()) return;
 
     final amount = double.tryParse(_paymentController.text) ?? 0;
@@ -109,6 +112,8 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
       _showError('Montant invalide');
       return;
     }
+
+    setState(() => _isSubmittingPayment = true);
 
     try {
       // Créer une opération de type paiementClient
@@ -125,7 +130,6 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
       await DatabaseService.instance.createOperation(operation);
 
       // Mettre à jour le solde: balance - paiement
-      // Si dette 1000 et paiement 2000 → nouveau solde = -1000 (crédit)
       final newBalance = _client.balance - amount;
       await DatabaseService.instance.updateClientBalance(_client.id, newBalance);
 
@@ -137,13 +141,22 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
 
       _showSuccess('Paiement enregistré');
       _paymentController.clear();
-      setState(() => _isPaymentFormVisible = false);
+      setState(() {
+        _isPaymentFormVisible = false;
+        _isSubmittingPayment = false;
+      });
 
       await _loadClientData();
     } on DatabaseException catch (e) {
-      _showError(e.userMessage);
+      if (mounted) {
+        setState(() => _isSubmittingPayment = false);
+        _showError(e.userMessage);
+      }
     } catch (e) {
-      _showError('Erreur lors de l\'enregistrement');
+      if (mounted) {
+        setState(() => _isSubmittingPayment = false);
+        _showError('Erreur lors de l\'enregistrement');
+      }
     }
   }
 
@@ -360,14 +373,21 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: _submitPayment,
+                onPressed: _isSubmittingPayment ? null : _submitPayment,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: WaveColors.success,
                   foregroundColor: WaveColors.white,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  disabledBackgroundColor: WaveColors.success.withValues(alpha: 0.6),
                 ),
-                child: const Text('Confirmer le paiement', style: TextStyle(fontWeight: FontWeight.w600)),
+                child: _isSubmittingPayment
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(color: WaveColors.white, strokeWidth: 2),
+                      )
+                    : const Text('Confirmer le paiement', style: TextStyle(fontWeight: FontWeight.w600)),
               ),
             ),
           ],
@@ -385,6 +405,8 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
   }
 
   Future<void> _deleteOperation(Operation operation) async {
+    if (_isDeletingOperation) return; // Éviter les clics multiples
+    
     final isPaiement = operation.type.isPaiementClient;
     final confirm = await showDialog<bool>(
       context: context,
@@ -407,6 +429,8 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
 
     if (confirm != true) return;
 
+    setState(() => _isDeletingOperation = true);
+
     try {
       await DatabaseService.instance.deleteOperation(operation.id);
       
@@ -419,9 +443,19 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
       _showSuccess('Opération supprimée');
       _loadClientData();
     } on DatabaseException catch (e) {
-      _showError(e.userMessage);
+      if (mounted) {
+        setState(() => _isDeletingOperation = false);
+        _showError(e.userMessage);
+      }
     } catch (e) {
-      _showError('Erreur lors de la suppression');
+      if (mounted) {
+        setState(() => _isDeletingOperation = false);
+        _showError('Erreur lors de la suppression');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isDeletingOperation = false);
+      }
     }
   }
 

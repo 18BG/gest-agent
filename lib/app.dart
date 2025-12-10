@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'providers/capital_state.dart';
 import 'screens/login_screen.dart';
 import 'screens/home_screen.dart';
 import 'services/auth_service.dart';
@@ -15,7 +16,7 @@ class WaveAgentApp extends StatefulWidget {
 
 class _WaveAgentAppState extends State<WaveAgentApp> {
   bool _isInitialized = false;
-  bool _isLoggedIn = false;
+  SessionStatus _sessionStatus = SessionStatus.noSession;
 
   @override
   void initState() {
@@ -28,11 +29,28 @@ class _WaveAgentAppState extends State<WaveAgentApp> {
     await DatabaseService.instance.init(AppConstants.pocketbaseUrl);
 
     // Vérifier si une session existe
-    final hasSession = await AuthService.instance.checkSession();
+    final sessionStatus = await AuthService.instance.checkSession();
+
+    // Charger le capital déclaré (non-bloquant)
+    CapitalState.instance.load();
 
     setState(() {
       _isInitialized = true;
-      _isLoggedIn = hasSession;
+      _sessionStatus = sessionStatus;
+    });
+  }
+
+  /// Retry la connexion (appelé depuis l'écran offline)
+  Future<void> _retryConnection() async {
+    setState(() => _isInitialized = false);
+    
+    final success = await AuthService.instance.refreshSession();
+    
+    setState(() {
+      _isInitialized = true;
+      if (success) {
+        _sessionStatus = SessionStatus.valid;
+      }
     });
   }
 
@@ -176,7 +194,63 @@ class _WaveAgentAppState extends State<WaveAgentApp> {
       );
     }
 
-    // Afficher LoginScreen ou HomeScreen selon l'état de connexion
-    return _isLoggedIn ? const HomeScreen() : const LoginScreen();
+    switch (_sessionStatus) {
+      case SessionStatus.valid:
+        return const HomeScreen();
+      case SessionStatus.validOffline:
+        // Session locale valide mais pas de connexion
+        // Afficher le home avec un banner d'avertissement
+        return _OfflineHomeWrapper(onRetry: _retryConnection);
+      case SessionStatus.expired:
+      case SessionStatus.noSession:
+        return const LoginScreen();
+    }
+  }
+}
+
+/// Wrapper pour afficher le home en mode offline avec banner
+class _OfflineHomeWrapper extends StatelessWidget {
+  final VoidCallback onRetry;
+
+  const _OfflineHomeWrapper({required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        // Banner d'avertissement offline
+        Material(
+          color: WaveColors.warning,
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                children: [
+                  const Icon(Icons.wifi_off, color: WaveColors.white, size: 20),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'Mode hors ligne',
+                      style: TextStyle(color: WaveColors.white, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: onRetry,
+                    style: TextButton.styleFrom(
+                      foregroundColor: WaveColors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    child: const Text('Réessayer'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        // Home screen
+        const Expanded(child: HomeScreen()),
+      ],
+    );
   }
 }

@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:pocketbase/pocketbase.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/user.dart';
 import 'database_service.dart';
 
@@ -11,7 +13,16 @@ enum AuthErrorType {
   serverDown,         // Serveur inaccessible
   timeout,            // Requête trop longue
   phoneAlreadyExists, // Numéro déjà utilisé
+  sessionExpired,     // Session expirée ou invalide
   unknown,            // Erreur inconnue
+}
+
+/// Résultat de la vérification de session
+enum SessionStatus {
+  valid,           // Session valide et rafraîchie
+  validOffline,    // Session locale valide mais pas de connexion pour refresh
+  expired,         // Session expirée ou invalide
+  noSession,       // Aucune session trouvée
 }
 
 /// Résultat d'une tentative de connexion
@@ -38,6 +49,8 @@ class LoginResult {
         return 'Le serveur met trop de temps à répondre. Réessayez.';
       case AuthErrorType.phoneAlreadyExists:
         return 'Ce numéro de téléphone est déjà utilisé';
+      case AuthErrorType.sessionExpired:
+        return 'Session expirée. Veuillez vous reconnecter.';
       case AuthErrorType.unknown:
       case null:
         return 'Une erreur est survenue. Réessayez.';
@@ -66,6 +79,8 @@ class RegisterResult {
         return 'Serveur inaccessible. Réessayez plus tard.';
       case AuthErrorType.timeout:
         return 'Le serveur met trop de temps à répondre. Réessayez.';
+      case AuthErrorType.sessionExpired:
+        return 'Session expirée. Veuillez vous reconnecter.';
       case AuthErrorType.invalidCredentials:
       case AuthErrorType.unknown:
       case null:
@@ -87,6 +102,10 @@ class AuthService {
   
   /// Timeout pour les requêtes auth (en secondes)
   static const int authTimeout = 15;
+
+  /// Clés SharedPreferences pour la session
+  static const String _keyAuthToken = 'auth_token';
+  static const String _keyUserData = 'user_data';
 
   /// Utilisateur actuellement connecté
   User? get currentUser => _currentUser;
@@ -113,6 +132,10 @@ class AuthService {
 
       _currentUser = User.fromJson(authData.record.toJson());
       DatabaseService.instance.setCurrentUser(_currentUser!.id);
+      
+      // Persister la session en arrière-plan
+      _persistSession(authData.token, authData.record.toJson());
+      
       return LoginResult.success();
       
     } on TimeoutException {
@@ -200,30 +223,133 @@ class AuthService {
   Future<void> logout() async {
     _pb.authStore.clear();
     _currentUser = null;
+    
+    // Effacer la session persistée
+    _clearPersistedSession();
   }
 
   /// Vérifie et restaure la session existante
-  /// Retourne true si une session valide existe
+  /// Retourne le statut de la session
   /// 
   /// Requirements: 1.4
-  Future<bool> checkSession() async {
-    if (_pb.authStore.isValid && _pb.authStore.record != null) {
-      try {
-        // Rafraîchir le token pour vérifier qu'il est toujours valide
-        await _pb.collection('users').authRefresh()
-            .timeout(const Duration(seconds: authTimeout));
+  Future<SessionStatus> checkSession() async {
+    // D'abord essayer de restaurer depuis SharedPreferences
+    if (!_pb.authStore.isValid) {
+      await _restoreSession();
+    }
+
+    // Pas de session trouvée
+    if (!_pb.authStore.isValid || _pb.authStore.record == null) {
+      return SessionStatus.noSession;
+    }
+
+    // Session locale trouvée, essayer de rafraîchir
+    try {
+      final authData = await _pb.collection('users').authRefresh()
+          .timeout(const Duration(seconds: authTimeout));
+      
+      if (_pb.authStore.record != null) {
+        _currentUser = User.fromJson(_pb.authStore.record!.toJson());
+        DatabaseService.instance.setCurrentUser(_currentUser!.id);
         
-        if (_pb.authStore.record != null) {
-          _currentUser = User.fromJson(_pb.authStore.record!.toJson());
-          DatabaseService.instance.setCurrentUser(_currentUser!.id);
-          return true;
-        }
-      } catch (e) {
-        // Session expirée, invalide, ou erreur réseau
+        // Mettre à jour la session persistée avec les nouvelles données
+        _persistSession(authData.token, authData.record.toJson());
+        
+        return SessionStatus.valid;
+      }
+    } on TimeoutException {
+      // Timeout = problème réseau, garder la session locale
+      return _useLocalSession();
+    } on SocketException {
+      // Pas de connexion, garder la session locale
+      return _useLocalSession();
+    } on ClientException catch (e) {
+      // Erreur réseau (statusCode 0) = garder la session locale
+      if (e.statusCode == 0 || e.originalError is SocketException) {
+        return _useLocalSession();
+      }
+      
+      // Session invalide/expirée (401, 403) = effacer
+      if (e.statusCode == 401 || e.statusCode == 403) {
         _pb.authStore.clear();
         _currentUser = null;
+        _clearPersistedSession();
+        return SessionStatus.expired;
       }
+      
+      // Autre erreur serveur, garder la session locale par sécurité
+      return _useLocalSession();
+    } catch (e) {
+      // Erreur inconnue, garder la session locale
+      return _useLocalSession();
+    }
+
+    return SessionStatus.noSession;
+  }
+
+  /// Utilise la session locale sans refresh (mode offline)
+  SessionStatus _useLocalSession() {
+    if (_pb.authStore.record != null) {
+      _currentUser = User.fromJson(_pb.authStore.record!.toJson());
+      DatabaseService.instance.setCurrentUser(_currentUser!.id);
+      return SessionStatus.validOffline;
+    }
+    return SessionStatus.noSession;
+  }
+
+  /// Tente de rafraîchir la session (pour retry après erreur réseau)
+  Future<bool> refreshSession() async {
+    try {
+      final authData = await _pb.collection('users').authRefresh()
+          .timeout(const Duration(seconds: authTimeout));
+      
+      if (_pb.authStore.record != null) {
+        _currentUser = User.fromJson(_pb.authStore.record!.toJson());
+        _persistSession(authData.token, authData.record.toJson());
+        return true;
+      }
+    } catch (e) {
+      // Silencieux
     }
     return false;
+  }
+
+  /// Persiste la session dans SharedPreferences
+  Future<void> _persistSession(String token, Map<String, dynamic> userData) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyAuthToken, token);
+      await prefs.setString(_keyUserData, jsonEncode(userData));
+    } catch (e) {
+      // Silencieux - pas critique
+    }
+  }
+
+  /// Restaure la session depuis SharedPreferences
+  Future<void> _restoreSession() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString(_keyAuthToken);
+      final userDataStr = prefs.getString(_keyUserData);
+
+      if (token != null && userDataStr != null) {
+        final userData = jsonDecode(userDataStr) as Map<String, dynamic>;
+        // Restaurer le token dans PocketBase authStore
+        _pb.authStore.save(token, RecordModel.fromJson(userData));
+      }
+    } catch (e) {
+      // Silencieux - on continue sans session
+    }
+  }
+
+  /// Efface la session persistée
+  Future<void> _clearPersistedSession() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_keyAuthToken);
+      await prefs.remove(_keyUserData);
+    } catch (e) {
+      // Silencieux
+    }
   }
 }

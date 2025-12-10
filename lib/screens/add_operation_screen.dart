@@ -2,15 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/operation.dart';
 import '../models/client.dart';
+import '../providers/app_state.dart';
+import '../providers/capital_state.dart';
 import '../services/database_service.dart';
 import '../services/auth_service.dart';
 import '../services/notification_service.dart';
 import '../utils/constants.dart';
+import '../widgets/client_search_field.dart';
 
 export '../services/database_service.dart' show DatabaseException;
 
 /// Écran d'ajout d'opération
-/// Gère la déduction automatique du crédit client si non payé
+/// Utilise AppState pour les clients (pas de rechargement à chaque ouverture)
 class AddOperationScreen extends StatefulWidget {
   const AddOperationScreen({super.key});
 
@@ -26,14 +29,12 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
   Client? _selectedClient;
   bool _isPaid = true;
   bool _isLoading = false;
-  bool _isLoadingClients = true;
-
-  List<Client> _clients = [];
 
   @override
   void initState() {
     super.initState();
-    _loadClients();
+    // Charger les clients si pas encore fait
+    AppState.instance.loadClients();
   }
 
   @override
@@ -42,30 +43,18 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
     super.dispose();
   }
 
-  Future<void> _loadClients() async {
-    try {
-      final clients = await DatabaseService.instance.getClients();
-      if (mounted) {
-        setState(() {
-          _clients = clients;
-          _isLoadingClients = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isLoadingClients = false);
-      }
-    }
-  }
-
   /// Enregistre l'opération
-  /// Si non payé et client a un crédit → déduit du crédit
-  /// Si non payé et pas de crédit → ajoute à la dette
   Future<void> _saveOperation() async {
+    if(_selectedType == OperationType.paiementClient) {
+      _showError('Rendez-vous dans la rubrique du client pour ajouter un paiement');
+      return;
+    }
+    if (_isLoading) return; // Éviter les clics multiples
     if (!_formKey.currentState!.validate()) return;
+    
     final isAppro = _selectedType.isApprovisionnement;
     if (!isAppro && _selectedClient == null && !_isPaid) {
-      _showError('Client obligatoire pour une opération non payer');
+      _showError('Client obligatoire pour une opération non payée');
       return;
     }
 
@@ -75,8 +64,6 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
       final amount = double.parse(_amountController.text.replaceAll(' ', ''));
       final userId = AuthService.instance.currentUser?.id ?? '';
 
-      
-      
       final operation = Operation(
         id: '',
         clientId: isAppro ? null : _selectedClient?.id,
@@ -87,23 +74,28 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
         createdAt: DateTime.now(),
       );
 
-      await DatabaseService.instance.createOperation(operation);
+      final createdOp = await DatabaseService.instance.createOperation(operation);
 
       // Gestion du solde client si opération non payée
       if (!isAppro && !_isPaid && _selectedClient != null) {
-        // Nouveau solde = ancien solde + montant de l'opération
-        // Si client avait -1000 (crédit) et opération 500 → nouveau solde = -500 (encore du crédit)
-        // Si client avait -500 (crédit) et opération 1000 → nouveau solde = +500 (dette)
-        // Si client avait +500 (dette) et opération 1000 → nouveau solde = +1500 (plus de dette)
         final newBalance = _selectedClient!.balance + amount;
         await DatabaseService.instance.updateClientBalance(_selectedClient!.id, newBalance);
 
-        // Vérifier le seuil de dette et notifier si nécessaire
+        // Mettre à jour le client dans le provider
+        final updatedClient = _selectedClient!.copyWith(balance: newBalance);
+        AppState.instance.updateClient(updatedClient);
+
+        // Vérifier le seuil de dette
         if (newBalance > 0) {
-          final updatedClient = _selectedClient!.copyWith(balance: newBalance);
           await NotificationService.instance.checkDebtThreshold(updatedClient);
         }
       }
+
+      // Ajouter l'opération au provider
+      AppState.instance.addOperation(createdOp);
+
+      // Vérifier l'écart de capital silencieusement (non-bloquant)
+      CapitalState.instance.checkMismatchSilently();
 
       await NotificationService.instance.showOperationConfirmation(
         operationType: _selectedType.label,
@@ -112,7 +104,7 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
       );
 
       if (mounted) {
-        _showSuccess('Opération enregistrée avec succès');
+        _showSuccess('Opération enregistrée');
         Navigator.pop(context, true);
       }
     } on DatabaseException catch (e) {
@@ -130,13 +122,21 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
 
   void _showSuccess(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: WaveColors.success, behavior: SnackBarBehavior.floating),
+      SnackBar(
+        content: Text(message),
+        backgroundColor: WaveColors.success,
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 
   void _showError(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: WaveColors.error, behavior: SnackBarBehavior.floating),
+      SnackBar(
+        content: Text(message),
+        backgroundColor: WaveColors.error,
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 
@@ -166,15 +166,14 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildTypeDropdown(),
+              _buildTypeSelector(),
               const SizedBox(height: 20),
               _buildAmountField(),
               const SizedBox(height: 20),
               if (!_selectedType.isApprovisionnement) ...[
-                _buildClientDropdown(),
+                _buildClientField(),
                 const SizedBox(height: 20),
                 _buildPaidCheckbox(),
-                // Info crédit si client sélectionné avec crédit
                 if (_selectedClient != null && _selectedClient!.hasCredit && !_isPaid) ...[
                   const SizedBox(height: 12),
                   _buildCreditInfo(),
@@ -192,21 +191,37 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
     );
   }
 
-  Widget _buildTypeDropdown() {
+  Widget _buildTypeSelector() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Type d\'opération', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: WaveColors.textSecondary)),
+        const Text(
+          'Type d\'opération',
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: WaveColors.textSecondary,
+          ),
+        ),
         const SizedBox(height: 8),
         Container(
           decoration: BoxDecoration(
             color: WaveColors.white,
             borderRadius: BorderRadius.circular(12),
-            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 10, offset: const Offset(0, 2))],
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.05),
+                blurRadius: 10,
+                offset: const Offset(0, 2),
+              ),
+            ],
           ),
           child: DropdownButtonFormField<OperationType>(
             value: _selectedType,
-            decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12), border: InputBorder.none),
+            decoration: const InputDecoration(
+              contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              border: InputBorder.none,
+            ),
             items: OperationType.values.map((type) {
               return DropdownMenuItem(
                 value: type,
@@ -230,13 +245,20 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
 
   IconData _getTypeIcon(OperationType type) {
     switch (type) {
-      case OperationType.depotUv: return Icons.arrow_downward;
-      case OperationType.retraitUv: return Icons.arrow_upward;
-      case OperationType.transfert: return Icons.swap_horiz;
-      case OperationType.venteCredit: return Icons.phone_android;
-      case OperationType.approvisionnementUv: return Icons.add_card;
-      case OperationType.approvisionnementEspece: return Icons.account_balance_wallet;
-      case OperationType.paiementClient: return Icons.payments;
+      case OperationType.depotUv:
+        return Icons.arrow_downward;
+      case OperationType.retraitUv:
+        return Icons.arrow_upward;
+      case OperationType.transfert:
+        return Icons.swap_horiz;
+      case OperationType.venteCredit:
+        return Icons.phone_android;
+      case OperationType.approvisionnementUv:
+        return Icons.add_card;
+      case OperationType.approvisionnementEspece:
+        return Icons.account_balance_wallet;
+      case OperationType.paiementClient:
+        return Icons.payments;
     }
   }
 
@@ -244,13 +266,26 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Montant (FCFA)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: WaveColors.textSecondary)),
+        const Text(
+          'Montant (FCFA)',
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: WaveColors.textSecondary,
+          ),
+        ),
         const SizedBox(height: 8),
         Container(
           decoration: BoxDecoration(
             color: WaveColors.white,
             borderRadius: BorderRadius.circular(12),
-            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 10, offset: const Offset(0, 2))],
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.05),
+                blurRadius: 10,
+                offset: const Offset(0, 2),
+              ),
+            ],
           ),
           child: TextFormField(
             controller: _amountController,
@@ -270,61 +305,25 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
     );
   }
 
-  /// Affiche le solde du client (dette ou crédit)
-  String _getClientBalanceText(Client client) {
-    if (client.hasDebt) {
-      return '${client.name} (Dette: ${client.debtAmount.toStringAsFixed(0)} FCFA)';
-    } else if (client.hasCredit) {
-      return '${client.name} (Crédit: ${client.creditAmount.toStringAsFixed(0)} FCFA)';
-    }
-    return client.name;
-  }
-
-  Widget _buildClientDropdown() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text('Client (optionnel)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: WaveColors.textSecondary)),
-        const SizedBox(height: 8),
-        Container(
-          decoration: BoxDecoration(
-            color: WaveColors.white,
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 10, offset: const Offset(0, 2))],
-          ),
-          child: _isLoadingClients
-              ? const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))),
-                )
-              : DropdownButtonFormField<Client?>(
-                  value: _selectedClient,
-                  decoration: const InputDecoration(
-                    contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    border: InputBorder.none,
-                    hintText: 'Sélectionner un client...',
-                  ),
-                  items: [
-                    const DropdownMenuItem<Client?>(value: null, child: Text('Aucun client')),
-                    ..._clients.map((client) {
-                      return DropdownMenuItem(
-                        value: client,
-                        child: Text(_getClientBalanceText(client), overflow: TextOverflow.ellipsis),
-                      );
-                    }),
-                  ],
-                  onChanged: (value) => setState(() => _selectedClient = value),
-                ),
-        ),
-      ],
+  Widget _buildClientField() {
+    return ListenableBuilder(
+      listenable: AppState.instance,
+      builder: (context, _) {
+        return ClientSearchField(
+          label: 'Client (optionnel)',
+          selectedClient: _selectedClient,
+          clients: AppState.instance.clients,
+          isLoading: AppState.instance.isLoadingClients,
+          onChanged: (client) => setState(() => _selectedClient = client),
+        );
+      },
     );
   }
 
   Widget _buildPaidCheckbox() {
-    // Message adapté selon le solde du client
     String subtitle;
     Color subtitleColor;
-    
+
     if (_isPaid) {
       subtitle = 'Le client a payé immédiatement';
       subtitleColor = WaveColors.success;
@@ -340,7 +339,13 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
       decoration: BoxDecoration(
         color: WaveColors.white,
         borderRadius: BorderRadius.circular(12),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 10, offset: const Offset(0, 2))],
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
       ),
       child: CheckboxListTile(
         value: _isPaid,
@@ -354,18 +359,17 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
     );
   }
 
-  /// Info quand le client a un crédit et l'opération n'est pas payée
   Widget _buildCreditInfo() {
     final credit = _selectedClient!.creditAmount;
     final amountText = _amountController.text.replaceAll(' ', '');
     final amount = double.tryParse(amountText) ?? 0;
-    
+
     String message;
     if (amount <= credit) {
       message = 'Ce montant sera entièrement déduit du crédit de ${credit.toStringAsFixed(0)} FCFA';
     } else {
       final remaining = amount - credit;
-      message = '${credit.toStringAsFixed(0)} FCFA seront déduits du crédit, ${remaining.toStringAsFixed(0)} FCFA en dette';
+      message = '${credit.toStringAsFixed(0)} FCFA déduits du crédit, ${remaining.toStringAsFixed(0)} FCFA en dette';
     }
 
     return Container(
@@ -379,7 +383,12 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
         children: [
           const Icon(Icons.info_outline, color: WaveColors.primary, size: 20),
           const SizedBox(width: 8),
-          Expanded(child: Text(message, style: const TextStyle(fontSize: 12, color: WaveColors.primary))),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(fontSize: 12, color: WaveColors.primary),
+            ),
+          ),
         ],
       ),
     );
@@ -396,16 +405,25 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
       ),
       child: Row(
         children: [
-          Icon(isUv ? Icons.add_card : Icons.account_balance_wallet, color: WaveColors.primary, size: 32),
+          Icon(
+            isUv ? Icons.add_card : Icons.account_balance_wallet,
+            color: WaveColors.primary,
+            size: 32,
+          ),
           const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(isUv ? 'Approvisionnement UV' : 'Approvisionnement Espèces', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                Text(
+                  isUv ? 'Approvisionnement UV' : 'Approvisionnement Espèces',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
                 const SizedBox(height: 4),
                 Text(
-                  isUv ? 'Augmente votre solde UV disponible' : 'Augmente votre solde espèces disponible',
+                  isUv
+                      ? 'Augmente votre solde UV disponible'
+                      : 'Augmente votre solde espèces disponible',
                   style: const TextStyle(fontSize: 12, color: WaveColors.textSecondary),
                 ),
               ],
@@ -426,10 +444,18 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
           foregroundColor: WaveColors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           elevation: 0,
+          disabledBackgroundColor: WaveColors.primary.withValues(alpha: 0.6),
         ),
         child: _isLoading
-            ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(color: WaveColors.white, strokeWidth: 2))
-            : const Text('Enregistrer', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ? const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(color: WaveColors.white, strokeWidth: 2),
+              )
+            : const Text(
+                'Enregistrer',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
       ),
     );
   }

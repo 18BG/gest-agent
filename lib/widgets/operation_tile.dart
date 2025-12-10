@@ -138,6 +138,7 @@ class OperationTile extends StatelessWidget {
                     color: isPositive ? Colors.green.shade700 : Colors.black87,
                   ),
                 ),
+
                 if (!operation.isPaid)
                   Container(
                     margin: const EdgeInsets.only(top: 4),
@@ -159,16 +160,20 @@ class OperationTile extends StatelessWidget {
               ],
             ),
             // Menu actions si callbacks fournis
+            
             if (onEdit != null || onDelete != null)
               PopupMenuButton<String>(
                 icon: const Icon(Icons.more_vert, color: WaveColors.greyDark, size: 20),
                 onSelected: (value) {
                   if (value == 'edit') onEdit?.call();
-                  if (value == 'delete') onDelete?.call();
+                 // if (value == 'delete') onDelete?.call();
                 },
                 itemBuilder: (context) => [
                   if (onEdit != null)
-                    const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit, size: 18), SizedBox(width: 8), Text('Modifier')])),
+                    const PopupMenuItem(
+                      value: 'edit', child: 
+                      Row(children: [Icon(Icons.edit, size: 18), SizedBox(width: 8), 
+                      Text('Modifier')])),
                   if (onDelete != null)
                     const PopupMenuItem(value: 'delete', child: Row(children: [Icon(Icons.delete, color: WaveColors.error, size: 18), SizedBox(width: 8), Text('Supprimer', style: TextStyle(color: WaveColors.error))])),
                 ],
