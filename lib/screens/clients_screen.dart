@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
-import '../services/database_service.dart';
 import '../models/client.dart';
+import '../providers/app_state.dart';
+import '../services/database_service.dart';
 import '../utils/constants.dart';
 import '../widgets/client_tile.dart';
 import 'add_client_screen.dart';
 import 'client_detail_screen.dart';
 
-// Import pour DatabaseException
 export '../services/database_service.dart' show DatabaseException;
 
 /// Écran liste des clients - triés par dette décroissante
@@ -19,8 +19,6 @@ class ClientsScreen extends StatefulWidget {
 }
 
 class _ClientsScreenState extends State<ClientsScreen> {
-  // État
-  List<Client> _allClients = [];
   List<Client> _filteredClients = [];
   bool _isLoading = true;
   final TextEditingController _searchController = TextEditingController();
@@ -29,27 +27,33 @@ class _ClientsScreenState extends State<ClientsScreen> {
   void initState() {
     super.initState();
     _loadClients();
+    AppState.instance.addListener(_onAppStateChanged);
   }
 
   @override
   void dispose() {
+    AppState.instance.removeListener(_onAppStateChanged);
     _searchController.dispose();
     super.dispose();
   }
 
-  /// Charge les clients depuis PocketBase
-  /// Applique le tri par dette décroissante (Requirement 4.2 - 13.3)
+  void _onAppStateChanged() {
+    if (mounted) {
+      // Différer le setState pour éviter l'erreur "setState during build"
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _filterClients(_searchController.text);
+      });
+    }
+  }
+
   Future<void> _loadClients() async {
     setState(() => _isLoading = true);
 
     try {
-      final clients = await DatabaseService.instance.getClients();
+      await AppState.instance.loadClients(force: true);
       if (mounted) {
-        // Tri explicite par dette décroissante (13.3)
-        final sortedClients = _sortByBalanceDescending(clients);
         setState(() {
-          _allClients = sortedClients;
-          _filteredClients = sortedClients;
+          _filteredClients = _sortByBalanceDescending(AppState.instance.clients);
           _isLoading = false;
         });
       }
@@ -67,17 +71,17 @@ class _ClientsScreenState extends State<ClientsScreen> {
   }
 
 
-  /// Filtre les clients par nom ou téléphone (Requirement 4.2 - barre de recherche)
-  /// Maintient le tri par dette décroissante après filtrage (Requirement 4.2 - 13.3)
   void _filterClients(String query) {
+    final allClients = AppState.instance.clients;
+    
     if (query.isEmpty) {
-      setState(() => _filteredClients = _sortByBalanceDescending(_allClients));
+      setState(() => _filteredClients = _sortByBalanceDescending(allClients));
       return;
     }
 
     final lowerQuery = query.toLowerCase();
     setState(() {
-      final filtered = _allClients.where((client) {
+      final filtered = allClients.where((client) {
         return client.name.toLowerCase().contains(lowerQuery) ||
             client.phone.contains(query);
       }).toList();

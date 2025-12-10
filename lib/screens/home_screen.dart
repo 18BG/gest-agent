@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
-import '../services/database_service.dart';
+import '../providers/app_state.dart';
+import '../providers/capital_state.dart';
 import '../services/auth_service.dart';
 import '../models/operation.dart';
 import '../utils/constants.dart';
 import 'add_operation_screen.dart';
 import 'main_screen.dart';
-// Import pour DatabaseException
+
 export '../services/database_service.dart' show DatabaseException, DatabaseErrorType;
 
 /// Écran d'accueil complet (avec navigation) - utilisé après login
@@ -14,13 +15,12 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Redirige vers MainScreen qui gère la navigation
     return const MainScreen();
   }
 }
 
-/// Tab Accueil - Dashboard principal de l'agent (sans BottomNav)
-/// Requirements: 2.1, 2.2, 2.3, 2.4, 2.5
+/// Tab Accueil - Dashboard principal de l'agent
+/// Utilise AppState pour les données
 class HomeTab extends StatefulWidget {
   const HomeTab({super.key});
 
@@ -29,43 +29,39 @@ class HomeTab extends StatefulWidget {
 }
 
 class _HomeTabState extends State<HomeTab> {
-
-  // État des données
-  double _uvBalance = 0;
-  double _cashBalance = 0;
-  double _totalDebts = 0;
-  List<Operation> _recentOperations = [];
   bool _isLoading = true;
-
+  AppState get data => AppState.instance;
   @override
   void initState() {
     super.initState();
     _loadData();
+    AppState.instance.addListener(_onStateChanged);
+    CapitalState.instance.addListener(_onStateChanged);
   }
 
-  /// Charge les données depuis PocketBase
-  /// Utilise getAllBalances() pour récupérer UV, espèces et dettes en 1 requête
+  @override
+  void dispose() {
+    AppState.instance.removeListener(_onStateChanged);
+    CapitalState.instance.removeListener(_onStateChanged);
+    super.dispose();
+  }
+
+  void _onStateChanged() {
+    if (mounted) {
+      // Différer le setState pour éviter l'erreur "setState during build"
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
 
     try {
-      // Une seule requête pour tous les soldes (view côté serveur)
-      final balances = await DatabaseService.instance.getAllBalances();
-      final operations = await DatabaseService.instance.getOperations(limit: 5);
-
-      if (mounted) {
-        setState(() {
-          _uvBalance = balances.uv;
-          _cashBalance = balances.cash;
-          _totalDebts = balances.debts;
-          _recentOperations = operations;
-          _isLoading = false;
-        });
-      }
-    } on DatabaseException catch (e) {
+      await AppState.instance.loadAll(force: true);
       if (mounted) {
         setState(() => _isLoading = false);
-        _showError(e.userMessage);
       }
     } catch (e) {
       if (mounted) {
@@ -75,8 +71,6 @@ class _HomeTabState extends State<HomeTab> {
     }
   }
 
-
-  /// Affiche un message d'erreur
   void _showError(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -87,7 +81,6 @@ class _HomeTabState extends State<HomeTab> {
     );
   }
 
-  /// Formate un montant en FCFA
   String _formatAmount(double amount) {
     final formatted = amount.abs().toStringAsFixed(0).replaceAllMapped(
           RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
@@ -98,26 +91,199 @@ class _HomeTabState extends State<HomeTab> {
 
   @override
   Widget build(BuildContext context) {
+    
     return Scaffold(
       backgroundColor: Colors.grey.shade50,
       appBar: _buildAppBar(),
-      body: _isLoading ? _buildLoadingState() : _buildBody(),
+      
+    body: _isLoading ? _buildLoadingState() : _buildBody(),
       floatingActionButton: _buildFAB(),
     );
   }
 
   PreferredSizeWidget _buildAppBar() {
     final userName = AuthService.instance.currentUser?.name ?? 'Agent';
+    final hasMismatch = CapitalState.instance.hasCapitalMismatch;
+
     return AppBar(
       title: Text('Bonjour, $userName'),
       backgroundColor: WaveColors.primary,
       foregroundColor: WaveColors.white,
       elevation: 0,
       actions: [
-        IconButton(
-          icon: const Icon(Icons.refresh),
-          onPressed: _loadData,
-          tooltip: 'Actualiser',
+        // Bouton Bilan - avec badge rouge si écart détecté
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: Badge(
+            isLabelVisible: hasMismatch,
+            backgroundColor: WaveColors.error,
+            smallSize: 8,
+            child: ActionChip(
+              avatar: const Icon(Icons.account_balance, size: 16, color: WaveColors.primary),
+              label: const Text('Bilan', style: TextStyle(fontSize: 12, color: WaveColors.primary)),
+              backgroundColor: WaveColors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              onPressed: _showBilanSheet,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Affiche le bottom sheet avec le bilan détaillé
+  void _showBilanSheet() {
+    final capital = CapitalState.instance;
+    final hasMismatch = capital.hasCapitalMismatch;
+
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) => Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Poignée
+            Container(
+              width: 40,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 20),
+              decoration: BoxDecoration(
+                color: WaveColors.grey,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const Text(
+              'Bilan',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 24),
+            // Total Balance (UV + Espèces)
+            _buildBilanRow(
+              label: 'Total disponible',
+              sublabel: 'UV + Espèces',
+              amount: data.totalBalance,
+              icon: Icons.account_balance_wallet,
+              color: WaveColors.primary,
+            ),
+            const Divider(height: 24),
+            // Dettes
+            _buildBilanRow(
+              label: 'Dettes clients',
+              sublabel: 'À récupérer',
+              amount: data.totalDebts,
+              icon: Icons.warning_amber,
+              color: WaveColors.warning,
+              isNegative: true,
+            ),
+            const Divider(height: 24),
+            // Capital net
+            _buildBilanRow(
+              label: 'Capital net',
+              sublabel: 'Disponible - Dettes',
+              amount: data.totalCapital,
+              icon: Icons.savings,
+              color: data.totalCapital >= 0 ? WaveColors.success : WaveColors.error,
+              isBold: true,
+            ),
+            // Alerte écart si détecté
+            if (hasMismatch) ...[
+              const SizedBox(height: 16),
+              _buildMismatchAlert(capital),
+            ],
+            const SizedBox(height: 16),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Alerte d'écart de capital
+  Widget _buildMismatchAlert(CapitalState capital) {
+    final diff = capital.capitalDifference;
+    final isPositive = diff > 0;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: WaveColors.error.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: WaveColors.error.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.error_outline, color: WaveColors.error, size: 20),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Écart détecté',
+                  style: TextStyle(fontWeight: FontWeight.bold, color: WaveColors.error),
+                ),
+                Text(
+                  isPositive
+                      ? 'Il manque ${_formatAmount(diff)} dans vos comptes'
+                      : 'Vous avez ${_formatAmount(diff.abs())} de plus que prévu',
+                  style: const TextStyle(fontSize: 12, color: WaveColors.textSecondary),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBilanRow({
+    required String label,
+    required String sublabel,
+    required double amount,
+    required IconData icon,
+    required Color color,
+    bool isNegative = false,
+    bool isBold = false,
+  }) {
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(icon, color: color, size: 24),
+        ),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: isBold ? 16 : 14,
+                  fontWeight: isBold ? FontWeight.bold : FontWeight.w500,
+                ),
+              ),
+              Text(
+                sublabel,
+                style: const TextStyle(fontSize: 12, color: WaveColors.textSecondary),
+              ),
+            ],
+          ),
+        ),
+        Text(
+          '${isNegative ? "- " : ""}${_formatAmount(amount.abs())}',
+          style: TextStyle(
+            fontSize: isBold ? 18 : 16,
+            fontWeight: isBold ? FontWeight.bold : FontWeight.w600,
+            color: isBold ? color : WaveColors.textPrimary,
+          ),
         ),
       ],
     );
@@ -130,6 +296,9 @@ class _HomeTabState extends State<HomeTab> {
   }
 
   Widget _buildBody() {
+   
+    final recentOperations = data.operations.take(5).toList();
+
     return RefreshIndicator(
       onRefresh: _loadData,
       color: WaveColors.primary,
@@ -139,31 +308,24 @@ class _HomeTabState extends State<HomeTab> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Soldes UV et Espèces (Requirement 2.1)
-            _buildBalanceCards(),
+            _buildBalanceCards(data.uvBalance, data.cashBalance),
             const SizedBox(height: 16),
-
-            // Total des dettes (Requirement 2.2)
-            _buildDebtsCard(),
+            _buildDebtsCard(data.totalDebts),
             const SizedBox(height: 24),
-
-            // Dernières opérations (Requirement 2.5)
-            _buildRecentOperations(),
+            _buildRecentOperations(recentOperations),
           ],
         ),
       ),
     );
   }
 
-
-  /// Cartes des soldes UV et Espèces (Requirement 2.1)
-  Widget _buildBalanceCards() {
+  Widget _buildBalanceCards(double uvBalance, double cashBalance) {
     return Row(
       children: [
         Expanded(
           child: _buildBalanceCard(
             title: 'UV',
-            amount: _uvBalance,
+            amount: uvBalance,
             icon: Icons.account_balance_wallet,
             color: WaveColors.primary,
           ),
@@ -172,7 +334,7 @@ class _HomeTabState extends State<HomeTab> {
         Expanded(
           child: _buildBalanceCard(
             title: 'Espèces',
-            amount: _cashBalance,
+            amount: cashBalance,
             icon: Icons.payments,
             color: WaveColors.success,
           ),
@@ -231,9 +393,8 @@ class _HomeTabState extends State<HomeTab> {
     );
   }
 
-  /// Carte du total des dettes (Requirement 2.2)
-  Widget _buildDebtsCard() {
-    final hasDebts = _totalDebts > 0;
+  Widget _buildDebtsCard(double totalDebts) {
+    final hasDebts = totalDebts > 0;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
@@ -274,14 +435,11 @@ class _HomeTabState extends State<HomeTab> {
               children: [
                 const Text(
                   'Dettes clients',
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: WaveColors.textSecondary,
-                  ),
+                  style: TextStyle(fontSize: 14, color: WaveColors.textSecondary),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  hasDebts ? _formatAmount(_totalDebts) : 'Aucune dette',
+                  hasDebts ? _formatAmount(totalDebts) : 'Aucune dette',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
@@ -296,25 +454,19 @@ class _HomeTabState extends State<HomeTab> {
     );
   }
 
-
-  /// Liste des dernières opérations (Requirement 2.5)
-  Widget _buildRecentOperations() {
+  Widget _buildRecentOperations(List<Operation> operations) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
           'Dernières opérations',
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            color: Colors.black87,
-          ),
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black87),
         ),
         const SizedBox(height: 8),
-        if (_recentOperations.isEmpty)
+        if (operations.isEmpty)
           _buildEmptyOperations()
         else
-          ..._recentOperations.map(_buildOperationTile),
+          ...operations.map(_buildOperationTile),
       ],
     );
   }
@@ -329,18 +481,11 @@ class _HomeTabState extends State<HomeTab> {
       ),
       child: const Column(
         children: [
-          Icon(
-            Icons.receipt_long,
-            size: 48,
-            color: WaveColors.grey,
-          ),
+          Icon(Icons.receipt_long, size: 48, color: WaveColors.grey),
           SizedBox(height: 12),
           Text(
             'Aucune opération',
-            style: TextStyle(
-              color: WaveColors.textSecondary,
-              fontSize: 14,
-            ),
+            style: TextStyle(color: WaveColors.textSecondary, fontSize: 14),
           ),
         ],
       ),
@@ -367,7 +512,6 @@ class _HomeTabState extends State<HomeTab> {
       ),
       child: Row(
         children: [
-          // Icône du type
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
@@ -381,30 +525,22 @@ class _HomeTabState extends State<HomeTab> {
             ),
           ),
           const SizedBox(width: 12),
-          // Détails
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   operation.type.label,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 14,
-                  ),
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   _formatDateTime(operation.createdAt),
-                  style: const TextStyle(
-                    color: WaveColors.textSecondary,
-                    fontSize: 12,
-                  ),
+                  style: const TextStyle(color: WaveColors.textSecondary, fontSize: 12),
                 ),
               ],
             ),
           ),
-          // Montant
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -476,8 +612,6 @@ class _HomeTabState extends State<HomeTab> {
     }
   }
 
-
-  /// Bouton flottant "Nouvelle opération" (Requirement 2.3)
   Widget _buildFAB() {
     return FloatingActionButton.extended(
       heroTag: 'home_fab',
@@ -486,9 +620,8 @@ class _HomeTabState extends State<HomeTab> {
           context,
           MaterialPageRoute(builder: (_) => const AddOperationScreen()),
         );
-        // Recharger les données si une opération a été créée
         if (result == true) {
-          _loadData();
+          // Les données sont déjà mises à jour via le provider
         }
       },
       backgroundColor: WaveColors.primary,
@@ -497,5 +630,4 @@ class _HomeTabState extends State<HomeTab> {
       label: const Text('Nouvelle opération'),
     );
   }
-
 }
