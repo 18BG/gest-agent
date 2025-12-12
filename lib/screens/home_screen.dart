@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import '../providers/app_state.dart';
-import '../providers/capital_state.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../providers/providers.dart';
 import '../services/auth_service.dart';
 import '../models/operation.dart';
 import '../utils/constants.dart';
@@ -9,7 +9,7 @@ import 'main_screen.dart';
 
 export '../services/database_service.dart' show DatabaseException, DatabaseErrorType;
 
-/// Écran d'accueil complet (avec navigation) - utilisé après login
+/// Écran d'accueil complet (avec navigation)
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
 
@@ -19,47 +19,30 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-/// Tab Accueil - Dashboard principal de l'agent
-/// Utilise AppState pour les données
-class HomeTab extends StatefulWidget {
+/// Tab Accueil - Dashboard principal
+class HomeTab extends ConsumerStatefulWidget {
   const HomeTab({super.key});
 
   @override
-  State<HomeTab> createState() => _HomeTabState();
+  ConsumerState<HomeTab> createState() => _HomeTabState();
 }
 
-class _HomeTabState extends State<HomeTab> {
+class _HomeTabState extends ConsumerState<HomeTab> {
   bool _isLoading = true;
-  AppState get data => AppState.instance;
+
   @override
   void initState() {
     super.initState();
-    _loadData();
-    AppState.instance.addListener(_onStateChanged);
-    CapitalState.instance.addListener(_onStateChanged);
-  }
-
-  @override
-  void dispose() {
-    AppState.instance.removeListener(_onStateChanged);
-    CapitalState.instance.removeListener(_onStateChanged);
-    super.dispose();
-  }
-
-  void _onStateChanged() {
-    if (mounted) {
-      // Différer le setState pour éviter l'erreur "setState during build"
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(() {});
-      });
-    }
+    // Différer l'appel pour éviter de modifier le provider pendant le build
+    Future.microtask(() => _loadData());
   }
 
   Future<void> _loadData() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
 
     try {
-      await AppState.instance.loadAll(force: true);
+      await ref.read(appStateProvider.notifier).loadAll(force: true);
       if (mounted) {
         setState(() => _isLoading = false);
       }
@@ -91,19 +74,18 @@ class _HomeTabState extends State<HomeTab> {
 
   @override
   Widget build(BuildContext context) {
+    final hasMismatch = ref.watch(hasCapitalMismatchProvider);
     
     return Scaffold(
       backgroundColor: Colors.grey.shade50,
-      appBar: _buildAppBar(),
-      
-    body: _isLoading ? _buildLoadingState() : _buildBody(),
+      appBar: _buildAppBar(hasMismatch),
+      body: _isLoading ? _buildLoadingState() : _buildBody(),
       floatingActionButton: _buildFAB(),
     );
   }
 
-  PreferredSizeWidget _buildAppBar() {
+  PreferredSizeWidget _buildAppBar(bool hasMismatch) {
     final userName = AuthService.instance.currentUser?.name ?? 'Agent';
-    final hasMismatch = CapitalState.instance.hasCapitalMismatch;
 
     return AppBar(
       title: Text('Bonjour, $userName'),
@@ -111,7 +93,6 @@ class _HomeTabState extends State<HomeTab> {
       foregroundColor: WaveColors.white,
       elevation: 0,
       actions: [
-        // Bouton Bilan - avec badge rouge si écart détecté
         Padding(
           padding: const EdgeInsets.only(right: 8),
           child: Badge(
@@ -131,10 +112,10 @@ class _HomeTabState extends State<HomeTab> {
     );
   }
 
-  /// Affiche le bottom sheet avec le bilan détaillé
   void _showBilanSheet() {
-    final capital = CapitalState.instance;
-    final hasMismatch = capital.hasCapitalMismatch;
+    final hasMismatch = ref.read(hasCapitalMismatchProvider);
+    final capitalDiff = ref.read(capitalDifferenceProvider);
+    final data = ref.read(appStateProvider);
 
     showModalBottomSheet(
       context: context,
@@ -146,7 +127,6 @@ class _HomeTabState extends State<HomeTab> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Poignée
             Container(
               width: 40,
               height: 4,
@@ -161,7 +141,6 @@ class _HomeTabState extends State<HomeTab> {
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 24),
-            // Total Balance (UV + Espèces)
             _buildBilanRow(
               label: 'Total disponible',
               sublabel: 'UV + Espèces',
@@ -170,7 +149,6 @@ class _HomeTabState extends State<HomeTab> {
               color: WaveColors.primary,
             ),
             const Divider(height: 24),
-            // Dettes
             _buildBilanRow(
               label: 'Dettes clients',
               sublabel: 'À récupérer',
@@ -180,7 +158,6 @@ class _HomeTabState extends State<HomeTab> {
               isNegative: true,
             ),
             const Divider(height: 24),
-            // Capital net
             _buildBilanRow(
               label: 'Capital net',
               sublabel: 'Disponible - Dettes',
@@ -189,10 +166,9 @@ class _HomeTabState extends State<HomeTab> {
               color: data.totalCapital >= 0 ? WaveColors.success : WaveColors.error,
               isBold: true,
             ),
-            // Alerte écart si détecté
             if (hasMismatch) ...[
               const SizedBox(height: 16),
-              _buildMismatchAlert(capital),
+              _buildMismatchAlert(capitalDiff),
             ],
             const SizedBox(height: 16),
           ],
@@ -201,10 +177,8 @@ class _HomeTabState extends State<HomeTab> {
     );
   }
 
-  /// Alerte d'écart de capital
-  Widget _buildMismatchAlert(CapitalState capital) {
-    final diff = capital.capitalDifference;
-    final isPositive = diff > 0;
+  Widget _buildMismatchAlert(double capitalDiff) {
+    final isPositive = capitalDiff > 0;
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -227,8 +201,8 @@ class _HomeTabState extends State<HomeTab> {
                 ),
                 Text(
                   isPositive
-                      ? 'Il manque ${_formatAmount(diff)} dans vos comptes'
-                      : 'Vous avez ${_formatAmount(diff.abs())} de plus que prévu',
+                      ? 'Il manque ${_formatAmount(capitalDiff)} dans vos comptes'
+                      : 'Vous avez ${_formatAmount(capitalDiff.abs())} de plus que prévu',
                   style: const TextStyle(fontSize: 12, color: WaveColors.textSecondary),
                 ),
               ],
@@ -296,7 +270,7 @@ class _HomeTabState extends State<HomeTab> {
   }
 
   Widget _buildBody() {
-   
+    final data = ref.watch(appStateProvider);
     final recentOperations = data.operations.take(5).toList();
 
     return RefreshIndicator(

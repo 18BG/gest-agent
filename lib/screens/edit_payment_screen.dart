@@ -1,28 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/operation.dart';
 import '../models/client.dart';
 import '../services/database_service.dart';
-import '../providers/app_state.dart';
+import '../providers/providers.dart';
 import '../utils/constants.dart';
 
 /// Écran de modification d'un paiement client
-/// Séparé de EditOperationScreen pour simplifier la logique
-/// 
-/// Un paiement client:
-/// - Est toujours marqué comme "payé" (isPaid = true)
-/// - Augmente les espèces de l'agent
-/// - Réduit la dette du client (ou augmente son crédit)
-class EditPaymentScreen extends StatefulWidget {
+class EditPaymentScreen extends ConsumerStatefulWidget {
   final Operation payment;
 
   const EditPaymentScreen({super.key, required this.payment});
 
   @override
-  State<EditPaymentScreen> createState() => _EditPaymentScreenState();
+  ConsumerState<EditPaymentScreen> createState() => _EditPaymentScreenState();
 }
 
-class _EditPaymentScreenState extends State<EditPaymentScreen> {
+class _EditPaymentScreenState extends ConsumerState<EditPaymentScreen> {
   final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
 
@@ -63,11 +58,6 @@ class _EditPaymentScreenState extends State<EditPaymentScreen> {
     }
   }
 
-
-  /// Enregistre les modifications du paiement
-  /// Logique:
-  /// - Si montant change: ajuster le solde client (différence)
-  /// - Si client change: annuler sur ancien, appliquer sur nouveau
   Future<void> _savePayment() async {
     if (!_formKey.currentState!.validate()) return;
     
@@ -84,7 +74,6 @@ class _EditPaymentScreenState extends State<EditPaymentScreen> {
       final oldClientId = widget.payment.clientId;
       final newClientId = _selectedClient!.id;
 
-      // Ajuster les soldes clients
       await _adjustClientBalances(
         oldClientId: oldClientId,
         newClientId: newClientId,
@@ -92,16 +81,13 @@ class _EditPaymentScreenState extends State<EditPaymentScreen> {
         newAmount: newAmount,
       );
 
-      // Mettre à jour l'opération
       final updatedPayment = widget.payment.copyWith(
         amount: newAmount,
         clientId: newClientId,
       );
 
       await DatabaseService.instance.updateOperation(updatedPayment);
-      
-      // Mettre à jour le provider
-      AppState.instance.updateOperation(updatedPayment);
+      ref.read(appStateProvider.notifier).updateOperation(updatedPayment);
 
       if (mounted) {
         _showSuccess('Paiement modifié');
@@ -120,50 +106,38 @@ class _EditPaymentScreenState extends State<EditPaymentScreen> {
     }
   }
 
-  /// Ajuste les soldes clients lors de la modification d'un paiement
-  /// 
-  /// Rappel: Un paiement RÉDUIT le solde du client (dette diminue ou crédit augmente)
-  /// Donc:
-  /// - Annuler ancien paiement = ajouter l'ancien montant au solde
-  /// - Appliquer nouveau paiement = soustraire le nouveau montant du solde
   Future<void> _adjustClientBalances({
     required String? oldClientId,
     required String newClientId,
     required double oldAmount,
     required double newAmount,
   }) async {
-    // Cas 1: Même client, montant différent
     if (oldClientId == newClientId) {
       if (oldAmount != newAmount) {
         final client = await DatabaseService.instance.getClient(newClientId);
         if (client != null) {
-          // Annuler ancien paiement (+oldAmount) puis appliquer nouveau (-newAmount)
-          // = client.balance + oldAmount - newAmount
           final newBalance = client.balance + oldAmount - newAmount;
           await DatabaseService.instance.updateClientBalance(newClientId, newBalance);
-          AppState.instance.updateClient(client.copyWith(balance: newBalance));
+          ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
         }
       }
       return;
     }
 
-    // Cas 2: Client change
-    // Annuler le paiement sur l'ancien client (ajouter le montant)
     if (oldClientId != null) {
       final oldClient = await DatabaseService.instance.getClient(oldClientId);
       if (oldClient != null) {
         final newBalance = oldClient.balance + oldAmount;
         await DatabaseService.instance.updateClientBalance(oldClientId, newBalance);
-        AppState.instance.updateClient(oldClient.copyWith(balance: newBalance));
+        ref.read(appStateProvider.notifier).updateClient(oldClient.copyWith(balance: newBalance));
       }
     }
 
-    // Appliquer le paiement sur le nouveau client (soustraire le montant)
     final newClient = await DatabaseService.instance.getClient(newClientId);
     if (newClient != null) {
       final newBalance = newClient.balance - newAmount;
       await DatabaseService.instance.updateClientBalance(newClientId, newBalance);
-      AppState.instance.updateClient(newClient.copyWith(balance: newBalance));
+      ref.read(appStateProvider.notifier).updateClient(newClient.copyWith(balance: newBalance));
     }
   }
 
@@ -192,18 +166,17 @@ class _EditPaymentScreenState extends State<EditPaymentScreen> {
     setState(() => _isLoading = true);
 
     try {
-      // Annuler l'effet du paiement sur le client (ajouter le montant au solde)
       if (widget.payment.clientId != null) {
         final client = await DatabaseService.instance.getClient(widget.payment.clientId!);
         if (client != null) {
           final newBalance = client.balance + widget.payment.amount;
           await DatabaseService.instance.updateClientBalance(widget.payment.clientId!, newBalance);
-          AppState.instance.updateClient(client.copyWith(balance: newBalance));
+          ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
         }
       }
 
       await DatabaseService.instance.deleteOperation(widget.payment.id);
-      AppState.instance.removeOperation(widget.payment.id);
+      ref.read(appStateProvider.notifier).removeOperation(widget.payment.id);
 
       if (mounted) {
         _showSuccess('Paiement supprimé');
@@ -250,7 +223,6 @@ class _EditPaymentScreenState extends State<EditPaymentScreen> {
     return '${client.name} (Solde: 0 FCFA)';
   }
 
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -274,16 +246,12 @@ class _EditPaymentScreenState extends State<EditPaymentScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Info paiement
               _buildPaymentInfo(),
               const SizedBox(height: 20),
-              // Montant
               _buildAmountField(),
               const SizedBox(height: 20),
-              // Client
               _buildClientDropdown(),
               const SizedBox(height: 32),
-              // Bouton enregistrer
               _buildSaveButton(),
             ],
           ),
@@ -300,11 +268,11 @@ class _EditPaymentScreenState extends State<EditPaymentScreen> {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: WaveColors.success.withValues(alpha: 0.3)),
       ),
-      child: Row(
+      child: const Row(
         children: [
-          const Icon(Icons.payments, color: WaveColors.success, size: 32),
-          const SizedBox(width: 16),
-          const Expanded(
+          Icon(Icons.payments, color: WaveColors.success, size: 32),
+          SizedBox(width: 16),
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -405,7 +373,7 @@ class _EditPaymentScreenState extends State<EditPaymentScreen> {
                   ),
                 )
               : DropdownButtonFormField<Client?>(
-                  value: _selectedClient,
+                  initialValue: _selectedClient,
                   decoration: const InputDecoration(
                     contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                     border: InputBorder.none,

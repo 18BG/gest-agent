@@ -1,24 +1,24 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/operation.dart';
 import '../models/client.dart';
-import '../providers/app_state.dart';
+import '../providers/providers.dart';
 import '../services/database_service.dart';
 import '../utils/constants.dart';
 import '../widgets/client_search_field.dart';
 
 /// Écran de modification d'une opération existante
-/// Gère la mise à jour du solde client lors de modifications
-class EditOperationScreen extends StatefulWidget {
+class EditOperationScreen extends ConsumerStatefulWidget {
   final Operation operation;
 
   const EditOperationScreen({super.key, required this.operation});
 
   @override
-  State<EditOperationScreen> createState() => _EditOperationScreenState();
+  ConsumerState<EditOperationScreen> createState() => _EditOperationScreenState();
 }
 
-class _EditOperationScreenState extends State<EditOperationScreen> {
+class _EditOperationScreenState extends ConsumerState<EditOperationScreen> {
   final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
 
@@ -36,15 +36,17 @@ class _EditOperationScreenState extends State<EditOperationScreen> {
     _amountController.text = widget.operation.amount.toStringAsFixed(0);
     
     // Charger les clients et trouver le client associé
-    AppState.instance.loadClients().then((_) {
-      if (mounted && widget.operation.clientId != null) {
-        final client = AppState.instance.clients
-            .where((c) => c.id == widget.operation.clientId)
-            .firstOrNull;
-        if (client != null) {
-          setState(() => _selectedClient = client);
+    Future.microtask(() {
+      ref.read(appStateProvider.notifier).loadClients().then((_) {
+        if (mounted && widget.operation.clientId != null) {
+          final client = ref.read(appStateProvider).clients
+              .where((c) => c.id == widget.operation.clientId)
+              .firstOrNull;
+          if (client != null) {
+            setState(() => _selectedClient = client);
+          }
         }
-      }
+      });
     });
   }
 
@@ -68,7 +70,6 @@ class _EditOperationScreenState extends State<EditOperationScreen> {
       final oldClientId = widget.operation.clientId;
       final newClientId = _selectedClient?.id;
 
-      // Mettre à jour les soldes clients si nécessaire
       await _adjustClientBalances(
         oldClientId: oldClientId,
         newClientId: newClientId,
@@ -86,9 +87,7 @@ class _EditOperationScreenState extends State<EditOperationScreen> {
       );
 
       await DatabaseService.instance.updateOperation(updatedOperation);
-      
-      // Mettre à jour le provider
-      AppState.instance.updateOperation(updatedOperation);
+      ref.read(appStateProvider.notifier).updateOperation(updatedOperation);
 
       if (mounted) {
         _showSuccess('Opération modifiée');
@@ -107,7 +106,6 @@ class _EditOperationScreenState extends State<EditOperationScreen> {
     }
   }
 
-  /// Ajuste les soldes des clients lors de la modification
   Future<void> _adjustClientBalances({
     required String? oldClientId,
     required String? newClientId,
@@ -116,44 +114,39 @@ class _EditOperationScreenState extends State<EditOperationScreen> {
     required bool wasNotPaid,
     required bool isNowNotPaid,
   }) async {
-    // Cas 1: Même client, changement de statut payé
     if (oldClientId == newClientId && oldClientId != null) {
       if (wasNotPaid && !isNowNotPaid) {
-        // Non payé → Payé : retirer la dette
         final client = await DatabaseService.instance.getClient(oldClientId);
         if (client != null) {
           final newBalance = client.balance - oldAmount;
           await DatabaseService.instance.updateClientBalance(oldClientId, newBalance);
-          AppState.instance.updateClient(client.copyWith(balance: newBalance));
+          ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
         }
       } else if (!wasNotPaid && isNowNotPaid) {
-        // Payé → Non payé : ajouter la dette
         final client = await DatabaseService.instance.getClient(oldClientId);
         if (client != null) {
           final newBalance = client.balance + newAmount;
           await DatabaseService.instance.updateClientBalance(oldClientId, newBalance);
-          AppState.instance.updateClient(client.copyWith(balance: newBalance));
+          ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
         }
       } else if (wasNotPaid && isNowNotPaid && oldAmount != newAmount) {
-        // Toujours non payé mais montant différent
         final client = await DatabaseService.instance.getClient(oldClientId);
         if (client != null) {
           final difference = newAmount - oldAmount;
           final newBalance = client.balance + difference;
           await DatabaseService.instance.updateClientBalance(oldClientId, newBalance);
-          AppState.instance.updateClient(client.copyWith(balance: newBalance));
+          ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
         }
       }
       return;
     }
 
-    // Cas 2: Client change
     if (wasNotPaid && oldClientId != null) {
       final oldClient = await DatabaseService.instance.getClient(oldClientId);
       if (oldClient != null) {
         final newBalance = oldClient.balance - oldAmount;
         await DatabaseService.instance.updateClientBalance(oldClientId, newBalance);
-        AppState.instance.updateClient(oldClient.copyWith(balance: newBalance));
+        ref.read(appStateProvider.notifier).updateClient(oldClient.copyWith(balance: newBalance));
       }
     }
 
@@ -162,7 +155,7 @@ class _EditOperationScreenState extends State<EditOperationScreen> {
       if (newClient != null) {
         final newBalance = newClient.balance + newAmount;
         await DatabaseService.instance.updateClientBalance(newClientId, newBalance);
-        AppState.instance.updateClient(newClient.copyWith(balance: newBalance));
+        ref.read(appStateProvider.notifier).updateClient(newClient.copyWith(balance: newBalance));
       }
     }
   }
@@ -194,20 +187,17 @@ class _EditOperationScreenState extends State<EditOperationScreen> {
     setState(() => _isDeleting = true);
 
     try {
-      // Si l'opération était non payée, retirer la dette du client
       if (!widget.operation.isPaid && widget.operation.clientId != null) {
         final client = await DatabaseService.instance.getClient(widget.operation.clientId!);
         if (client != null) {
           final newBalance = client.balance - widget.operation.amount;
           await DatabaseService.instance.updateClientBalance(widget.operation.clientId!, newBalance);
-          AppState.instance.updateClient(client.copyWith(balance: newBalance));
+          ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
         }
       }
 
       await DatabaseService.instance.deleteOperation(widget.operation.id);
-      
-      // Mettre à jour le provider
-      AppState.instance.removeOperation(widget.operation.id);
+      ref.read(appStateProvider.notifier).removeOperation(widget.operation.id);
 
       if (mounted) {
         _showSuccess('Opération supprimée');
@@ -343,7 +333,7 @@ class _EditOperationScreenState extends State<EditOperationScreen> {
             ],
           ),
           child: DropdownButtonFormField<OperationType>(
-            value: _selectedType,
+            initialValue: _selectedType,
             decoration: const InputDecoration(
               contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               border: InputBorder.none,
@@ -413,17 +403,13 @@ class _EditOperationScreenState extends State<EditOperationScreen> {
   }
 
   Widget _buildClientField() {
-    return ListenableBuilder(
-      listenable: AppState.instance,
-      builder: (context, _) {
-        return ClientSearchField(
-          label: 'Client (optionnel)',
-          selectedClient: _selectedClient,
-          clients: AppState.instance.clients,
-          isLoading: AppState.instance.isLoadingClients,
-          onChanged: (client) => setState(() => _selectedClient = client),
-        );
-      },
+    final appState = ref.watch(appStateProvider);
+    return ClientSearchField(
+      label: 'Client (optionnel)',
+      selectedClient: _selectedClient,
+      clients: appState.clients,
+      isLoading: appState.isLoadingClients,
+      onChanged: (client) => setState(() => _selectedClient = client),
     );
   }
 

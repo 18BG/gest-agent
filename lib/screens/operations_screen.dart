@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/operation.dart';
 import '../models/client.dart';
-import '../providers/app_state.dart';
+import '../providers/providers.dart';
 import '../services/database_service.dart';
 import '../utils/constants.dart';
 import '../widgets/operation_tile.dart';
@@ -11,18 +12,15 @@ import 'edit_payment_screen.dart';
 export '../services/database_service.dart' show DatabaseException;
 
 /// Écran liste des opérations avec filtres
-/// Utilise AppState pour les données
-class OperationsScreen extends StatefulWidget {
+class OperationsScreen extends ConsumerStatefulWidget {
   const OperationsScreen({super.key});
 
   @override
-  State<OperationsScreen> createState() => _OperationsScreenState();
+  ConsumerState<OperationsScreen> createState() => _OperationsScreenState();
 }
 
-class _OperationsScreenState extends State<OperationsScreen> {
-  List<Operation> _filteredOperations = [];
-  bool _isLoading = true;
-  bool _isDeleting = false; // Pour éviter les clics multiples
+class _OperationsScreenState extends ConsumerState<OperationsScreen> {
+  bool _isDeleting = false;
 
   // Filtres
   OperationType? _selectedType;
@@ -32,65 +30,39 @@ class _OperationsScreenState extends State<OperationsScreen> {
   @override
   void initState() {
     super.initState();
-    _loadData();
-    // Écouter les changements du provider
-    AppState.instance.addListener(_onAppStateChanged);
-  }
-
-  @override
-  void dispose() {
-    AppState.instance.removeListener(_onAppStateChanged);
-    super.dispose();
-  }
-
-  void _onAppStateChanged() {
-    if (mounted) {
-      // Différer le setState pour éviter l'erreur "setState during build"
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _applyFilters();
-      });
-    }
+    Future.microtask(() => _loadData());
   }
 
   Future<void> _loadData() async {
-    setState(() => _isLoading = true);
     try {
-      await AppState.instance.loadOperations(force: true);
-      await AppState.instance.loadClients();
-      if (mounted) {
-        setState(() {
-          _filteredOperations = AppState.instance.operations;
-          _isLoading = false;
-        });
-      }
+      await ref.read(appStateProvider.notifier).loadOperations(force: true);
+      await ref.read(appStateProvider.notifier).loadClients();
     } on DatabaseException catch (e) {
-      if (mounted) {
-        setState(() => _isLoading = false);
-        _showError(e.userMessage);
-      }
+      if (mounted) _showError(e.userMessage);
     } catch (e) {
-      if (mounted) {
-        setState(() => _isLoading = false);
-        _showError('Erreur de chargement');
-      }
+      if (mounted) _showError('Erreur de chargement');
     }
   }
 
-  void _applyFilters() {
-    final allOperations = AppState.instance.operations;
-    setState(() {
-      _filteredOperations = allOperations.where((op) {
-        if (_selectedType != null && op.type != _selectedType) return false;
-        if (_selectedClient != null && op.clientId != _selectedClient!.id) return false;
-        if (_dateRange != null) {
-          if (op.createdAt.isBefore(_dateRange!.start) ||
-              op.createdAt.isAfter(_dateRange!.end.add(const Duration(days: 1)))) {
-            return false;
-          }
+  Future<void> _loadMore() async {
+    final appState = ref.read(appStateProvider);
+    if (!appState.hasMoreOperations || appState.isLoadingMore) return;
+    await ref.read(appStateProvider.notifier).loadMoreOperations();
+  }
+
+  /// Applique les filtres sur les opérations
+  List<Operation> _getFilteredOperations(List<Operation> allOperations) {
+    return allOperations.where((op) {
+      if (_selectedType != null && op.type != _selectedType) return false;
+      if (_selectedClient != null && op.clientId != _selectedClient!.id) return false;
+      if (_dateRange != null) {
+        if (op.createdAt.isBefore(_dateRange!.start) ||
+            op.createdAt.isAfter(_dateRange!.end.add(const Duration(days: 1)))) {
+          return false;
         }
-        return true;
-      }).toList();
-    });
+      }
+      return true;
+    }).toList();
   }
 
   void _clearFilters() {
@@ -98,7 +70,6 @@ class _OperationsScreenState extends State<OperationsScreen> {
       _selectedType = null;
       _selectedClient = null;
       _dateRange = null;
-      _filteredOperations = AppState.instance.operations;
     });
   }
 
@@ -115,7 +86,6 @@ class _OperationsScreenState extends State<OperationsScreen> {
   }
 
   Future<void> _editOperation(Operation op) async {
-    // Rediriger vers la bonne page selon le type d'opération
     final Widget screen;
     if (op.type == OperationType.paiementClient) {
       screen = EditPaymentScreen(payment: op);
@@ -123,17 +93,14 @@ class _OperationsScreenState extends State<OperationsScreen> {
       screen = EditOperationScreen(operation: op);
     }
     
-    final result = await Navigator.push<bool>(
+    await Navigator.push<bool>(
       context,
       MaterialPageRoute(builder: (_) => screen),
     );
-    if (result == true) {
-      _applyFilters();
-    }
   }
 
   Future<void> _deleteOperation(Operation op) async {
-    if (_isDeleting) return; // Éviter les clics multiples
+    if (_isDeleting) return;
 
     final confirm = await showDialog<bool>(
       context: context,
@@ -158,31 +125,26 @@ class _OperationsScreenState extends State<OperationsScreen> {
     setState(() => _isDeleting = true);
 
     try {
-      // Ajuster le solde client selon le type d'opération
       if (op.clientId != null) {
         final client = await DatabaseService.instance.getClient(op.clientId!);
         if (client != null) {
           double newBalance = client.balance;
           
           if (op.type == OperationType.paiementClient) {
-            // Paiement client : annuler = ajouter le montant au solde (restaurer la dette)
             newBalance = client.balance + op.amount;
           } else if (!op.isPaid) {
-            // Opération non payée : annuler = retirer le montant du solde (retirer la dette)
             newBalance = client.balance - op.amount;
           }
           
           if (newBalance != client.balance) {
             await DatabaseService.instance.updateClientBalance(op.clientId!, newBalance);
-            AppState.instance.updateClient(client.copyWith(balance: newBalance));
+            ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
           }
         }
       }
 
       await DatabaseService.instance.deleteOperation(op.id);
-      
-      // Mettre à jour le provider
-      AppState.instance.removeOperation(op.id);
+      ref.read(appStateProvider.notifier).removeOperation(op.id);
       
       _showSuccess('Supprimé');
     } catch (e) {
@@ -203,8 +165,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
       locale: const Locale('fr', 'FR'),
     );
     if (range != null) {
-      _dateRange = range;
-      _applyFilters();
+      setState(() => _dateRange = range);
     }
   }
 
@@ -213,6 +174,11 @@ class _OperationsScreenState extends State<OperationsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Watch le provider - le widget se reconstruit automatiquement quand les données changent
+    final appState = ref.watch(appStateProvider);
+    final filteredOperations = _getFilteredOperations(appState.operations);
+    final isLoading = appState.isLoadingOperations && appState.operations.isEmpty;
+    
     return Scaffold(
       backgroundColor: WaveColors.greyLight,
       appBar: AppBar(
@@ -234,11 +200,11 @@ class _OperationsScreenState extends State<OperationsScreen> {
           ),
         ],
       ),
-      body: _buildBody(),
+      body: _buildBody(appState, filteredOperations, isLoading),
     );
   }
 
-  Widget _buildBody() {
+  Widget _buildBody(AppStateData appState, List<Operation> filteredOperations, bool isLoading) {
     return Column(
       children: [
         if (_hasFilters) _buildActiveFilters(),
@@ -246,11 +212,11 @@ class _OperationsScreenState extends State<OperationsScreen> {
           child: RefreshIndicator(
             onRefresh: _loadData,
             color: WaveColors.primary,
-            child: _isLoading
+            child: isLoading
                 ? _buildLoading()
-                : _filteredOperations.isEmpty
+                : filteredOperations.isEmpty
                     ? _buildEmpty()
-                    : _buildList(),
+                    : _buildList(appState, filteredOperations),
           ),
         ),
       ],
@@ -278,10 +244,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
                   const SizedBox(height: 16),
                   Text(
                     _hasFilters ? 'Aucun résultat' : 'Aucune opération',
-                    style: const TextStyle(
-                      fontSize: 18,
-                      color: WaveColors.textSecondary,
-                    ),
+                    style: const TextStyle(fontSize: 18, color: WaveColors.textSecondary),
                   ),
                   const SizedBox(height: 24),
                   ElevatedButton.icon(
@@ -302,19 +265,52 @@ class _OperationsScreenState extends State<OperationsScreen> {
     );
   }
 
-  Widget _buildList() {
-    return ListView.builder(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(16),
-      itemCount: _filteredOperations.length,
-      itemBuilder: (ctx, i) {
-        final op = _filteredOperations[i];
-        return OperationTile(
-          operation: op,
-          onEdit: () => _editOperation(op),
-          onDelete: _isDeleting ? null : () => _deleteOperation(op),
-        );
+  Widget _buildList(AppStateData appState, List<Operation> filteredOperations) {
+    final hasMore = appState.hasMoreOperations && !_hasFilters;
+    final isLoadingMore = appState.isLoadingMore;
+
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification is ScrollUpdateNotification && !_hasFilters) {
+          final maxScroll = notification.metrics.maxScrollExtent;
+          final currentScroll = notification.metrics.pixels;
+          if (currentScroll >= maxScroll * 0.8) {
+            _loadMore();
+          }
+        }
+        return false;
       },
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        itemCount: filteredOperations.length + (hasMore ? 1 : 0),
+        itemBuilder: (ctx, i) {
+          if (i >= filteredOperations.length) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: isLoadingMore
+                    ? const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : TextButton(
+                        onPressed: _loadMore,
+                        child: const Text('Charger plus'),
+                      ),
+              ),
+            );
+          }
+
+          final op = filteredOperations[i];
+          return OperationTile(
+            operation: op,
+            onEdit: () => _editOperation(op),
+            onDelete: _isDeleting ? null : () => _deleteOperation(op),
+          );
+        },
+      ),
     );
   }
 
@@ -328,19 +324,13 @@ class _OperationsScreenState extends State<OperationsScreen> {
           if (_selectedType != null)
             Chip(
               label: Text(_selectedType!.label),
-              onDeleted: () {
-                _selectedType = null;
-                _applyFilters();
-              },
+              onDeleted: () => setState(() => _selectedType = null),
               backgroundColor: WaveColors.primary.withValues(alpha: 0.1),
             ),
           if (_selectedClient != null)
             Chip(
               label: Text(_selectedClient!.name),
-              onDeleted: () {
-                _selectedClient = null;
-                _applyFilters();
-              },
+              onDeleted: () => setState(() => _selectedClient = null),
               backgroundColor: WaveColors.primary.withValues(alpha: 0.1),
             ),
           if (_dateRange != null)
@@ -348,10 +338,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
               label: Text(
                 '${_dateRange!.start.day}/${_dateRange!.start.month} - ${_dateRange!.end.day}/${_dateRange!.end.month}',
               ),
-              onDeleted: () {
-                _dateRange = null;
-                _applyFilters();
-              },
+              onDeleted: () => setState(() => _dateRange = null),
               backgroundColor: WaveColors.primary.withValues(alpha: 0.1),
             ),
         ],
@@ -360,7 +347,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
   }
 
   void _showFilterSheet() {
-    final clients = AppState.instance.clients;
+    final clients = ref.read(appStateProvider).clients;
     
     showModalBottomSheet(
       context: context,
@@ -382,7 +369,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
             const Text('Type', style: TextStyle(fontWeight: FontWeight.w600)),
             const SizedBox(height: 8),
             DropdownButtonFormField<OperationType?>(
-              value: _selectedType,
+              initialValue: _selectedType,
               decoration: const InputDecoration(
                 border: OutlineInputBorder(),
                 contentPadding: EdgeInsets.symmetric(horizontal: 12),
@@ -394,8 +381,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
                 ),
               ],
               onChanged: (v) {
-                _selectedType = v;
-                _applyFilters();
+                setState(() => _selectedType = v);
                 Navigator.pop(ctx);
               },
             ),
@@ -403,7 +389,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
             const Text('Client', style: TextStyle(fontWeight: FontWeight.w600)),
             const SizedBox(height: 8),
             DropdownButtonFormField<Client?>(
-              value: _selectedClient,
+              initialValue: _selectedClient,
               decoration: const InputDecoration(
                 border: OutlineInputBorder(),
                 contentPadding: EdgeInsets.symmetric(horizontal: 12),
@@ -415,8 +401,7 @@ class _OperationsScreenState extends State<OperationsScreen> {
                 ),
               ],
               onChanged: (v) {
-                _selectedClient = v;
-                _applyFilters();
+                setState(() => _selectedClient = v);
                 Navigator.pop(ctx);
               },
             ),

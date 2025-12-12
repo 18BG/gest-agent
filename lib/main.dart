@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
 import 'app.dart';
@@ -13,5 +14,11 @@ void main() async {
   // Initialize notification service
   await NotificationService.instance.init();
   
-  runApp(const WaveAgentApp());
+  // ProviderScope est le "conteneur" qui stocke tous les états Riverpod
+  // Il doit envelopper toute l'application
+  runApp(
+    const ProviderScope(
+      child: AgentApp(),
+    ),
+  );
 }

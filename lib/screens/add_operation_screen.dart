@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/operation.dart';
 import '../models/client.dart';
-import '../providers/app_state.dart';
-import '../providers/capital_state.dart';
+import '../providers/providers.dart';
 import '../services/database_service.dart';
 import '../services/auth_service.dart';
 import '../services/notification_service.dart';
@@ -13,15 +13,14 @@ import '../widgets/client_search_field.dart';
 export '../services/database_service.dart' show DatabaseException;
 
 /// Écran d'ajout d'opération
-/// Utilise AppState pour les clients (pas de rechargement à chaque ouverture)
-class AddOperationScreen extends StatefulWidget {
+class AddOperationScreen extends ConsumerStatefulWidget {
   const AddOperationScreen({super.key});
 
   @override
-  State<AddOperationScreen> createState() => _AddOperationScreenState();
+  ConsumerState<AddOperationScreen> createState() => _AddOperationScreenState();
 }
 
-class _AddOperationScreenState extends State<AddOperationScreen> {
+class _AddOperationScreenState extends ConsumerState<AddOperationScreen> {
   final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
 
@@ -33,8 +32,7 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
   @override
   void initState() {
     super.initState();
-    // Charger les clients si pas encore fait
-    AppState.instance.loadClients();
+    Future.microtask(() => ref.read(appStateProvider.notifier).loadClients());
   }
 
   @override
@@ -43,13 +41,12 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
     super.dispose();
   }
 
-  /// Enregistre l'opération
   Future<void> _saveOperation() async {
-    if(_selectedType == OperationType.paiementClient) {
+    if (_selectedType == OperationType.paiementClient) {
       _showError('Rendez-vous dans la rubrique du client pour ajouter un paiement');
       return;
     }
-    if (_isLoading) return; // Éviter les clics multiples
+    if (_isLoading) return;
     if (!_formKey.currentState!.validate()) return;
     
     final isAppro = _selectedType.isApprovisionnement;
@@ -76,26 +73,19 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
 
       final createdOp = await DatabaseService.instance.createOperation(operation);
 
-      // Gestion du solde client si opération non payée
       if (!isAppro && !_isPaid && _selectedClient != null) {
         final newBalance = _selectedClient!.balance + amount;
         await DatabaseService.instance.updateClientBalance(_selectedClient!.id, newBalance);
 
-        // Mettre à jour le client dans le provider
         final updatedClient = _selectedClient!.copyWith(balance: newBalance);
-        AppState.instance.updateClient(updatedClient);
+        ref.read(appStateProvider.notifier).updateClient(updatedClient);
 
-        // Vérifier le seuil de dette
         if (newBalance > 0) {
           await NotificationService.instance.checkDebtThreshold(updatedClient);
         }
       }
 
-      // Ajouter l'opération au provider
-      AppState.instance.addOperation(createdOp);
-
-      // Vérifier l'écart de capital silencieusement (non-bloquant)
-      CapitalState.instance.checkMismatchSilently();
+      ref.read(appStateProvider.notifier).addOperation(createdOp);
 
       await NotificationService.instance.showOperationConfirmation(
         operationType: _selectedType.label,
@@ -217,7 +207,7 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
             ],
           ),
           child: DropdownButtonFormField<OperationType>(
-            value: _selectedType,
+            initialValue: _selectedType,
             decoration: const InputDecoration(
               contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               border: InputBorder.none,
@@ -306,17 +296,13 @@ class _AddOperationScreenState extends State<AddOperationScreen> {
   }
 
   Widget _buildClientField() {
-    return ListenableBuilder(
-      listenable: AppState.instance,
-      builder: (context, _) {
-        return ClientSearchField(
-          label: 'Client (optionnel)',
-          selectedClient: _selectedClient,
-          clients: AppState.instance.clients,
-          isLoading: AppState.instance.isLoadingClients,
-          onChanged: (client) => setState(() => _selectedClient = client),
-        );
-      },
+    final appState = ref.watch(appStateProvider);
+    return ClientSearchField(
+      label: 'Client (optionnel)',
+      selectedClient: _selectedClient,
+      clients: appState.clients,
+      isLoading: appState.isLoadingClients,
+      onChanged: (client) => setState(() => _selectedClient = client),
     );
   }
 

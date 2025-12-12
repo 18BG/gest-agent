@@ -120,7 +120,7 @@ class AuthService {
   /// Le téléphone est utilisé comme username dans PocketBase
   /// 
   /// Requirements: 1.2, 1.3
-  Future<LoginResult> login(String phone, String pin) async {
+  Future<LoginResult>  login(String phone, String pin) async {
     try {
       // Normaliser le numéro (enlever espaces)
       final normalizedPhone = phone.replaceAll(' ', '');
@@ -129,12 +129,11 @@ class AuthService {
         '$normalizedPhone@gestagent.com', // username = téléphone
         pin,
       ).timeout(const Duration(seconds: authTimeout));
-
       _currentUser = User.fromJson(authData.record.toJson());
       DatabaseService.instance.setCurrentUser(_currentUser!.id);
       
       // Persister la session en arrière-plan
-      _persistSession(authData.token, authData.record.toJson());
+     await _persistSession(authData.token, authData.record.toJson());
       
       return LoginResult.success();
       
@@ -221,11 +220,12 @@ class AuthService {
   /// 
   /// Requirements: 1.4
   Future<void> logout() async {
+   // Effacer la session persistée
+   await _clearPersistedSession();
     _pb.authStore.clear();
     _currentUser = null;
     
-    // Effacer la session persistée
-    _clearPersistedSession();
+  
   }
 
   /// Vérifie et restaure la session existante

@@ -1,44 +1,29 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../providers/app_state.dart';
-import '../providers/capital_state.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../providers/providers.dart';
 import '../services/auth_service.dart';
 import '../services/database_service.dart';
 import '../utils/constants.dart';
 import 'login_screen.dart';
 
 /// Écran des paramètres
-class SettingsScreen extends StatefulWidget {
+class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
   @override
-  State<SettingsScreen> createState() => _SettingsScreenState();
+  ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _isResetting = false;
   bool _isLoggingOut = false;
 
   @override
-  void initState() {
-    super.initState();
-    // Écouter les changements du CapitalState
-    CapitalState.instance.addListener(_onCapitalChanged);
-  }
-
-  @override
-  void dispose() {
-    CapitalState.instance.removeListener(_onCapitalChanged);
-    super.dispose();
-  }
-
-  void _onCapitalChanged() {
-    if (mounted) setState(() {});
-  }
-
-  @override
   Widget build(BuildContext context) {
     final user = AuthService.instance.currentUser;
+    final capitalState = ref.watch(capitalStateProvider);
+    final appState = ref.watch(appStateProvider);
 
     return Scaffold(
       backgroundColor: WaveColors.greyLight,
@@ -51,16 +36,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // Info utilisateur
           _buildUserCard(user?.name ?? 'Agent', user?.email ?? ''),
           const SizedBox(height: 24),
-
-          // Section Capital
           _buildSectionTitle('Mon Capital'),
-          _buildCapitalCard(),
+          _buildCapitalCard(capitalState, appState),
           const SizedBox(height: 24),
-
-          // Section Compte
           _buildSectionTitle('Compte'),
           _buildMenuItem(
             icon: Icons.logout,
@@ -69,8 +49,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: _isLoggingOut ? null : _logout,
           ),
           const SizedBox(height: 24),
-
-          // Section Données
           _buildSectionTitle('Données'),
           _buildMenuItem(
             icon: Icons.delete_sweep,
@@ -88,13 +66,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: _deleteAccount,
           ),
           const SizedBox(height: 24),
-
-          // Section À propos
           _buildSectionTitle('À propos'),
           _buildMenuItem(
             icon: Icons.info_outline,
             title: 'Version',
             subtitle: '1.0.0',
+            onTap: null,
+          ),
+          _buildMenuItem(
+            icon: Icons.date_range,
+            title: 'Derniere mise a jour',
+            subtitle: '12/12/2025',
             onTap: null,
           ),
         ],
@@ -148,11 +130,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildCapitalCard() {
-    final capital = CapitalState.instance;
-    final appState = AppState.instance;
-    final hasMismatch = capital.hasCapitalMismatch;
-    final needsSetup = capital.needsCapitalSetup;
+  Widget _buildCapitalCard(CapitalStateData capitalState, AppStateData appState) {
+    final hasMismatch = ref.watch(hasCapitalMismatchProvider);
+    final capitalDiff = ref.watch(capitalDifferenceProvider);
+    final needsSetup = capitalState.needsCapitalSetup;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -171,7 +152,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header avec icône
           Row(
             children: [
               Icon(
@@ -206,25 +186,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
           const SizedBox(height: 16),
-
-          // Infos capital
           if (!needsSetup) ...[
-            _buildCapitalRow('Capital déclaré', capital.declaredCapital!),
+            _buildCapitalRow('Capital déclaré', capitalState.declaredCapital!),
             const SizedBox(height: 8),
             _buildCapitalRow('Capital calculé', appState.totalCapital),
             if (hasMismatch) ...[
               const SizedBox(height: 8),
               _buildCapitalRow(
                 'Écart',
-                capital.capitalDifference,
+                capitalDiff,
                 isHighlighted: true,
                 color: WaveColors.error,
               ),
             ],
             const SizedBox(height: 16),
           ],
-
-          // Boutons
           Row(
             children: [
               Expanded(
@@ -232,9 +208,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onPressed: _showSetCapitalDialog,
                   icon: const Icon(Icons.edit, size: 18),
                   label: Text(needsSetup ? 'Définir' : 'Modifier'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: WaveColors.primary,
-                  ),
+                  style: OutlinedButton.styleFrom(foregroundColor: WaveColors.primary),
                 ),
               ),
               if (!needsSetup) ...[
@@ -253,8 +227,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ],
           ),
-
-          // Bouton sync cloud
           if (!needsSetup) ...[
             const SizedBox(height: 8),
             SizedBox(
@@ -263,18 +235,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onPressed: _syncCapitalToCloud,
                 icon: const Icon(Icons.cloud_upload, size: 16),
                 label: const Text('Sauvegarder sur le cloud', style: TextStyle(fontSize: 12)),
-                style: TextButton.styleFrom(
-                  foregroundColor: WaveColors.textSecondary,
-                ),
+                style: TextButton.styleFrom(foregroundColor: WaveColors.textSecondary),
               ),
             ),
           ],
-
-          // Date dernière calibration
-          if (capital.lastCalibrationDate != null) ...[
+          if (capitalState.lastCalibrationDate != null) ...[
             const SizedBox(height: 4),
             Text(
-              'Dernière mise à jour: ${_formatDate(capital.lastCalibrationDate!)}',
+              'Dernière mise à jour: ${_formatDate(capitalState.lastCalibrationDate!)}',
               style: const TextStyle(fontSize: 11, color: WaveColors.textSecondary),
             ),
           ],
@@ -284,7 +252,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _syncCapitalToCloud() async {
-    final success = await CapitalState.instance.syncToPocketBase();
+    final success = await ref.read(capitalStateProvider.notifier).syncToPocketBase();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -326,8 +294,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _showSetCapitalDialog() {
+    final capitalState = ref.read(capitalStateProvider);
     final controller = TextEditingController(
-      text: CapitalState.instance.declaredCapital?.toStringAsFixed(0) ?? '',
+      text: capitalState.declaredCapital?.toStringAsFixed(0) ?? '',
     );
 
     showDialog(
@@ -365,7 +334,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onPressed: () {
               final value = double.tryParse(controller.text);
               if (value != null) {
-                CapitalState.instance.setDeclaredCapital(value);
+                ref.read(capitalStateProvider.notifier).setDeclaredCapital(value);
                 Navigator.pop(ctx);
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
@@ -383,12 +352,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _recalibrateCapital() async {
+    final appState = ref.read(appStateProvider);
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Recalibrer le capital ?'),
         content: Text(
-          'Votre capital déclaré sera mis à ${_formatAmount(AppState.instance.totalCapital)}',
+          'Votre capital déclaré sera mis à ${_formatAmount(appState.totalCapital)}',
         ),
         actions: [
           TextButton(
@@ -404,7 +374,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
 
     if (confirm == true) {
-      await CapitalState.instance.recalibrate();
+      await ref.read(capitalStateProvider.notifier).recalibrate();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -498,8 +468,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() => _isLoggingOut = true);
       
       await AuthService.instance.logout();
-      AppState.instance.clear();
-      CapitalState.instance.clear();
+      ref.read(appStateProvider.notifier).clear();
+      ref.read(capitalStateProvider.notifier).clear();
       
       if (mounted) {
         Navigator.pushAndRemoveUntil(
@@ -537,22 +507,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() => _isResetting = true);
 
       try {
-        // Supprimer toutes les opérations
         final operations = await DatabaseService.instance.getOperations(limit: 1000);
         for (final op in operations) {
           await DatabaseService.instance.deleteOperation(op.id);
         }
 
-        // Supprimer tous les clients
         final clients = await DatabaseService.instance.getClients();
         for (final client in clients) {
           await DatabaseService.instance.deleteClient(client.id);
         }
 
-        // Vider les providers
-        AppState.instance.clear();
-        CapitalState.instance.clear();
-        await AppState.instance.loadBalances(force: true);
+        ref.read(appStateProvider.notifier).clear();
+        ref.read(capitalStateProvider.notifier).clear();
+        await ref.read(appStateProvider.notifier).loadBalances(force: true);
 
         if (mounted) {
           setState(() => _isResetting = false);

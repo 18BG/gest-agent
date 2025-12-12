@@ -51,16 +51,10 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
         _client = updatedClient;
       }
 
-      final allOperations = await DatabaseService.instance.getOperations();
-      final clientOps = allOperations
-          .where((op) => op.clientId == _client.id)
-          .toList();
+      await _loadClientOperations();
 
       if (mounted) {
-        setState(() {
-          _clientOperations = clientOps;
-          _isLoading = false;
-        });
+        setState(() => _isLoading = false);
       }
     } on DatabaseException catch (e) {
       if (mounted) {
@@ -72,6 +66,22 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
         setState(() => _isLoading = false);
         _showError('Erreur de chargement');
       }
+    }
+  }
+
+  /// Charge uniquement les opérations du client (plus léger)
+  Future<void> _loadClientOperations() async {
+    try {
+      final allOperations = await DatabaseService.instance.getOperations();
+      final clientOps = allOperations
+          .where((op) => op.clientId == _client.id)
+          .toList();
+
+      if (mounted) {
+        setState(() => _clientOperations = clientOps);
+      }
+    } catch (e) {
+      // Silencieux
     }
   }
 
@@ -133,6 +143,9 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
       final newBalance = _client.balance - amount;
       await DatabaseService.instance.updateClientBalance(_client.id, newBalance);
 
+      // Mettre à jour le client local
+      _client = _client.copyWith(balance: newBalance);
+
       await NotificationService.instance.showOperationConfirmation(
         operationType: 'Paiement Client',
         amount: amount,
@@ -146,7 +159,8 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
         _isSubmittingPayment = false;
       });
 
-      await _loadClientData();
+      // Recharger les opérations du client
+      _loadClientOperations();
     } on DatabaseException catch (e) {
       if (mounted) {
         setState(() => _isSubmittingPayment = false);
@@ -160,20 +174,35 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
     }
   }
 
+  /// Retourne le client mis à jour à l'écran précédent
+  void _goBack() {
+    Navigator.pop(context, _client);
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: WaveColors.greyLight,
-      appBar: AppBar(
-        title: Text(_client.name),
-        backgroundColor: WaveColors.primary,
-        foregroundColor: WaveColors.white,
-        elevation: 0,
-        actions: [
-          IconButton(icon: const Icon(Icons.refresh), onPressed: _loadClientData, tooltip: 'Actualiser'),
-        ],
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _goBack();
+      },
+      child: Scaffold(
+        backgroundColor: WaveColors.greyLight,
+        appBar: AppBar(
+          title: Text(_client.name),
+          backgroundColor: WaveColors.primary,
+          foregroundColor: WaveColors.white,
+          elevation: 0,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            onPressed: _goBack,
+          ),
+          actions: [
+            IconButton(icon: const Icon(Icons.refresh), onPressed: _loadClientData, tooltip: 'Actualiser'),
+          ],
+        ),
+        body: _isLoading ? _buildLoadingState() : _buildBody(),
       ),
-      body: _isLoading ? _buildLoadingState() : _buildBody(),
     );
   }
 
@@ -433,15 +462,21 @@ class _ClientDetailScreenState extends State<ClientDetailScreen> {
 
     try {
       await DatabaseService.instance.deleteOperation(operation.id);
-      
+
       // Si c'était un paiement client, réajuster le solde
       if (isPaiement && operation.clientId != null) {
         final newBalance = _client.balance + operation.amount;
         await DatabaseService.instance.updateClientBalance(operation.clientId!, newBalance);
+        _client = _client.copyWith(balance: newBalance);
+      } else if (!operation.isPaid && operation.clientId != null) {
+        // Si c'était une opération non payée, retirer la dette
+        final newBalance = _client.balance - operation.amount;
+        await DatabaseService.instance.updateClientBalance(operation.clientId!, newBalance);
+        _client = _client.copyWith(balance: newBalance);
       }
-      
+
       _showSuccess('Opération supprimée');
-      _loadClientData();
+      _loadClientOperations();
     } on DatabaseException catch (e) {
       if (mounted) {
         setState(() => _isDeletingOperation = false);

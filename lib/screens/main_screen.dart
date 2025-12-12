@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import '../providers/capital_state.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../providers/providers.dart';
 import '../utils/constants.dart';
 import 'home_screen.dart';
 import 'operations_screen.dart';
@@ -7,14 +8,14 @@ import 'clients_screen.dart';
 import 'settings_screen.dart';
 
 /// Écran principal avec navigation BottomNav réelle
-class MainScreen extends StatefulWidget {
+class MainScreen extends ConsumerStatefulWidget {
   const MainScreen({super.key});
 
   @override
-  State<MainScreen> createState() => _MainScreenState();
+  ConsumerState<MainScreen> createState() => _MainScreenState();
 }
 
-class _MainScreenState extends State<MainScreen> {
+class _MainScreenState extends ConsumerState<MainScreen> {
   int _currentIndex = 0;
 
   // Liste des écrans (lazy loading avec IndexedStack)
@@ -26,24 +27,9 @@ class _MainScreenState extends State<MainScreen> {
   ];
 
   @override
-  void initState() {
-    super.initState();
-    CapitalState.instance.addListener(_onCapitalChanged);
-  }
-
-  @override
-  void dispose() {
-    CapitalState.instance.removeListener(_onCapitalChanged);
-    super.dispose();
-  }
-
-  void _onCapitalChanged() {
-    if (mounted) setState(() {});
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final needsSetup = CapitalState.instance.needsCapitalSetup;
+    final capitalState = ref.watch(capitalStateProvider);
+    final needsSetup = capitalState.needsCapitalSetup;
 
     return Scaffold(
       body: IndexedStack(

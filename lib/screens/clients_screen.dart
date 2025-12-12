@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/client.dart';
-import '../providers/app_state.dart';
-import '../services/database_service.dart';
+import '../providers/providers.dart';
 import '../utils/constants.dart';
 import '../widgets/client_tile.dart';
 import 'add_client_screen.dart';
@@ -10,95 +10,56 @@ import 'client_detail_screen.dart';
 export '../services/database_service.dart' show DatabaseException;
 
 /// Écran liste des clients - triés par dette décroissante
-/// Requirements: 4.2
-class ClientsScreen extends StatefulWidget {
+class ClientsScreen extends ConsumerStatefulWidget {
   const ClientsScreen({super.key});
 
   @override
-  State<ClientsScreen> createState() => _ClientsScreenState();
+  ConsumerState<ClientsScreen> createState() => _ClientsScreenState();
 }
 
-class _ClientsScreenState extends State<ClientsScreen> {
-  List<Client> _filteredClients = [];
-  bool _isLoading = true;
+class _ClientsScreenState extends ConsumerState<ClientsScreen> {
   final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
 
   @override
   void initState() {
     super.initState();
-    _loadClients();
-    AppState.instance.addListener(_onAppStateChanged);
+    Future.microtask(() => _loadClients());
   }
 
   @override
   void dispose() {
-    AppState.instance.removeListener(_onAppStateChanged);
     _searchController.dispose();
     super.dispose();
   }
 
-  void _onAppStateChanged() {
-    if (mounted) {
-      // Différer le setState pour éviter l'erreur "setState during build"
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _filterClients(_searchController.text);
-      });
-    }
-  }
-
   Future<void> _loadClients() async {
-    setState(() => _isLoading = true);
-
     try {
-      await AppState.instance.loadClients(force: true);
-      if (mounted) {
-        setState(() {
-          _filteredClients = _sortByBalanceDescending(AppState.instance.clients);
-          _isLoading = false;
-        });
-      }
-    } on DatabaseException catch (e) {
-      if (mounted) {
-        setState(() => _isLoading = false);
-        _showError(e.userMessage);
-      }
+      await ref.read(appStateProvider.notifier).loadClients(force: true);
     } catch (e) {
-      if (mounted) {
-        setState(() => _isLoading = false);
-        _showError('Erreur de chargement des clients');
-      }
+      if (mounted) _showError('Erreur de chargement des clients');
     }
   }
 
-
-  void _filterClients(String query) {
-    final allClients = AppState.instance.clients;
+  /// Filtre et trie les clients
+  List<Client> _getFilteredClients(List<Client> allClients) {
+    List<Client> filtered;
     
-    if (query.isEmpty) {
-      setState(() => _filteredClients = _sortByBalanceDescending(allClients));
-      return;
-    }
-
-    final lowerQuery = query.toLowerCase();
-    setState(() {
-      final filtered = allClients.where((client) {
+    if (_searchQuery.isEmpty) {
+      filtered = List.from(allClients);
+    } else {
+      final lowerQuery = _searchQuery.toLowerCase();
+      filtered = allClients.where((client) {
         return client.name.toLowerCase().contains(lowerQuery) ||
-            client.phone.contains(query);
+            client.phone.contains(_searchQuery);
       }).toList();
-      _filteredClients = _sortByBalanceDescending(filtered);
-    });
+    }
+    
+    // Trier par balance décroissante
+    filtered.sort((a, b) => b.balance.compareTo(a.balance));
+    return filtered;
   }
 
-  /// Trie les clients par solde décroissant (plus grande dette en premier, puis crédits)
-  /// Requirement 4.2 - 13.3
-  List<Client> _sortByBalanceDescending(List<Client> clients) {
-    final sorted = List<Client>.from(clients);
-    // Trier par balance décroissante: dettes (+) en premier, puis crédits (-)
-    sorted.sort((a, b) => b.balance.compareTo(a.balance));
-    return sorted;
-  }
-
-  /// Affiche un message d'erreur
   void _showError(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -109,37 +70,41 @@ class _ClientsScreenState extends State<ClientsScreen> {
     );
   }
 
-  /// Navigation vers l'écran d'ajout de client (Requirement 4.1)
   void _navigateToAddClient() async {
     final result = await Navigator.push<bool>(
       context,
       MaterialPageRoute(builder: (_) => const AddClientScreen()),
     );
     
-    // Recharger la liste si un client a été ajouté
     if (result == true) {
       _loadClients();
     }
   }
 
-  /// Navigation vers le détail d'un client (Requirement 4.3)
   void _navigateToClientDetail(Client client) async {
-    await Navigator.push(
+    final updatedClient = await Navigator.push<Client?>(
       context,
       MaterialPageRoute(
         builder: (_) => ClientDetailScreen(client: client),
       ),
     );
-    // Recharger la liste au retour (la dette peut avoir changé)
-    _loadClients();
+
+    if (updatedClient != null) {
+      ref.read(appStateProvider.notifier).updateClient(updatedClient);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    // Watch le provider - le widget se reconstruit automatiquement
+    final appState = ref.watch(appStateProvider);
+    final filteredClients = _getFilteredClients(appState.clients);
+    final isLoading = appState.isLoadingClients && appState.clients.isEmpty;
+
     return Scaffold(
       backgroundColor: WaveColors.greyLight,
       appBar: _buildAppBar(),
-      body: _isLoading ? _buildLoadingState() : _buildBody(),
+      body: isLoading ? _buildLoadingState() : _buildBody(appState, filteredClients),
       floatingActionButton: _buildFAB(),
     );
   }
@@ -166,42 +131,39 @@ class _ClientsScreenState extends State<ClientsScreen> {
     );
   }
 
-  Widget _buildBody() {
+  Widget _buildBody(AppStateData appState, List<Client> filteredClients) {
     return RefreshIndicator(
       onRefresh: _loadClients,
       color: WaveColors.primary,
       child: Column(
         children: [
-          // Barre de recherche (Requirement 4.2 - 13.2)
           _buildSearchBar(),
-          // Liste des clients
           Expanded(
-            child: _filteredClients.isEmpty
+            child: filteredClients.isEmpty
                 ? _buildEmptyState()
-                : _buildClientsList(),
+                : _buildClientsList(appState, filteredClients),
           ),
         ],
       ),
     );
   }
 
-  /// Barre de recherche simple (13.2)
   Widget _buildSearchBar() {
     return Container(
       padding: const EdgeInsets.all(16),
       color: WaveColors.white,
       child: TextField(
         controller: _searchController,
-        onChanged: _filterClients,
+        onChanged: (query) => setState(() => _searchQuery = query),
         decoration: InputDecoration(
           hintText: 'Rechercher un client...',
           prefixIcon: const Icon(Icons.search, color: WaveColors.greyDark),
-          suffixIcon: _searchController.text.isNotEmpty
+          suffixIcon: _searchQuery.isNotEmpty
               ? IconButton(
                   icon: const Icon(Icons.clear, color: WaveColors.greyDark),
                   onPressed: () {
                     _searchController.clear();
-                    _filterClients('');
+                    setState(() => _searchQuery = '');
                   },
                 )
               : null,
@@ -217,9 +179,8 @@ class _ClientsScreenState extends State<ClientsScreen> {
     );
   }
 
-  /// État vide - aucun client
   Widget _buildEmptyState() {
-    final isSearching = _searchController.text.isNotEmpty;
+    final isSearching = _searchQuery.isNotEmpty;
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -243,32 +204,66 @@ class _ClientsScreenState extends State<ClientsScreen> {
             isSearching
                 ? 'Essayez une autre recherche'
                 : 'Ajoutez votre premier client',
-            style: const TextStyle(
-              fontSize: 14,
-              color: WaveColors.grey,
-            ),
+            style: const TextStyle(fontSize: 14, color: WaveColors.grey),
           ),
         ],
       ),
     );
   }
 
-  /// Liste des clients triée par dette décroissante (13.3)
-  Widget _buildClientsList() {
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: _filteredClients.length,
-      itemBuilder: (context, index) {
-        final client = _filteredClients[index];
-        return ClientTile(
-          client: client,
-          onTap: () => _navigateToClientDetail(client),
-        );
+  Widget _buildClientsList(AppStateData appState, List<Client> filteredClients) {
+    final hasMore = appState.hasMoreClients && _searchQuery.isEmpty;
+    final isLoadingMore = appState.isLoadingClients;
+
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification is ScrollUpdateNotification && _searchQuery.isEmpty) {
+          final maxScroll = notification.metrics.maxScrollExtent;
+          final currentScroll = notification.metrics.pixels;
+          if (currentScroll >= maxScroll * 0.8) {
+            _loadMore();
+          }
+        }
+        return false;
       },
+      child: ListView.builder(
+        padding: const EdgeInsets.all(16),
+        itemCount: filteredClients.length + (hasMore ? 1 : 0),
+        itemBuilder: (context, index) {
+          if (index >= filteredClients.length) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: isLoadingMore
+                    ? const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : TextButton(
+                        onPressed: _loadMore,
+                        child: const Text('Charger plus'),
+                      ),
+              ),
+            );
+          }
+
+          final client = filteredClients[index];
+          return ClientTile(
+            client: client,
+            onTap: () => _navigateToClientDetail(client),
+          );
+        },
+      ),
     );
   }
 
-  /// FAB pour ajouter un client (13.4)
+  Future<void> _loadMore() async {
+    final appState = ref.read(appStateProvider);
+    if (!appState.hasMoreClients || appState.isLoadingClients) return;
+    await ref.read(appStateProvider.notifier).loadMoreClients();
+  }
+
   Widget _buildFAB() {
     return FloatingActionButton(
       heroTag: 'clients_fab',

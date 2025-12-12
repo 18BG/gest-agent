@@ -165,6 +165,26 @@ class DatabaseService {
   // OPERATIONS CRUD
   // ============================================
 
+  /// Récupère les opérations paginées
+  /// [page] : numéro de page (commence à 1)
+  /// [perPage] : nombre d'opérations par page (défaut: 10)
+  Future<List<Operation>> getOperationsPaginated({
+    int page = 1,
+    int perPage = 10,
+  }) async {
+    if (_currentUserId == null) return [];
+
+    return _withTimeout(() async {
+      final records = await _pb.collection('operations').getList(
+        page: page,
+        perPage: perPage,
+        filter: 'userId = "$_currentUserId"',
+        sort: '-created',
+      );
+      return records.items.map((r) => Operation.fromJson(r.toJson())).toList();
+    });
+  }
+
   /// Récupère les opérations de l'utilisateur courant (paginées pour l'affichage)
   /// Triées par date décroissante (plus récente en premier)
   /// [limit] : nombre d'opérations à récupérer (défaut: 50)
@@ -213,6 +233,26 @@ class DatabaseService {
   // ============================================
   // CLIENTS CRUD
   // ============================================
+
+  /// Récupère les clients paginés
+  /// [page] : numéro de page (commence à 1)
+  /// [perPage] : nombre de clients par page (défaut: 15)
+  Future<List<Client>> getClientsPaginated({
+    int page = 1,
+    int perPage = 15,
+  }) async {
+    if (_currentUserId == null) return [];
+
+    return _withTimeout(() async {
+      final records = await _pb.collection('clients').getList(
+        page: page,
+        perPage: perPage,
+        filter: 'userId = "$_currentUserId"',
+        sort: '-totalDebt',
+      );
+      return records.items.map((r) => Client.fromJson(r.toJson())).toList();
+    });
+  }
 
   /// Récupère tous les clients de l'utilisateur courant
   /// Triés par dette décroissante (plus grande dette en premier)

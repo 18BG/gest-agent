@@ -2,7 +2,7 @@ name: gest_agent
 description: "Gest'Agent - Gestion des opérations Mobile Money"
 publish_to: 'none'
 
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: ^3.9.2
@@ -12,6 +12,9 @@ dependencies:
     sdk: flutter
 
   cupertino_icons: ^1.0.8
+  
+  # State Management
+  flutter_riverpod: ^2.6.1
   
   # Backend
   pocketbase: ^0.23.0+1
@@ -46,3 +49,4 @@ flutter:
   
   assets:
     - assets/
+    - shorebird.yaml

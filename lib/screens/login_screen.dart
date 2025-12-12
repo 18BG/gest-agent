@@ -1,8 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:gest_agent/app.dart';
 import '../services/auth_service.dart';
 import '../utils/constants.dart';
-import 'home_screen.dart';
 import 'signup_screen.dart';
 
 /// Écran de connexion avec téléphone + PIN
@@ -43,7 +44,7 @@ class _LoginScreenState extends State<LoginScreen> {
     if (result.success) {
       Navigator.pushReplacement(
         context,
-        MaterialPageRoute(builder: (_) => const HomeScreen()),
+        MaterialPageRoute(builder: (_) => const AgentApp()),
       );
     } else {
       _showError(result.userMessage);
@@ -65,6 +66,15 @@ class _LoginScreenState extends State<LoginScreen> {
       context,
       MaterialPageRoute(builder: (_) => const SignupScreen()),
     );
+  }
+
+  @override
+  void initState() {
+  if(kDebugMode){
+      _phoneController.text = '60606060';
+    _pinController.text = '12345';
+  }
+    super.initState();
   }
 
   @override
