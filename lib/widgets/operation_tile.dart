@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
 import '../models/operation.dart';
 import '../utils/constants.dart';
+import 'sync_status_badge.dart';
 
 /// Widget réutilisable pour afficher une ligne d'opération dans une liste
-/// Requirements: 3.6
+/// Requirements: 3.6, 7.6 - Shows sync status badge for pending items
 class OperationTile extends StatelessWidget {
   final Operation operation;
   final VoidCallback? onTap;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
+  /// Whether to show the sync status badge (default: true)
+  final bool showSyncBadge;
 
   const OperationTile({
     super.key,
@@ -16,6 +19,7 @@ class OperationTile extends StatelessWidget {
     this.onTap,
     this.onEdit,
     this.onDelete,
+    this.showSyncBadge = true,
   });
 
   /// Formate un montant en FCFA
@@ -130,13 +134,23 @@ class OperationTile extends StatelessWidget {
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Text(
-                  _formatAmount(operation.amount),
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                    color: isPositive ? Colors.green.shade700 : Colors.black87,
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Sync status badge (Requirements 7.6, 11.2)
+                    if (showSyncBadge && operation.syncStatus != 'synced') ...[
+                      SyncStatusBadge(syncStatus: operation.syncStatus),
+                      const SizedBox(width: 6),
+                    ],
+                    Text(
+                      _formatAmount(operation.amount),
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                        color: isPositive ? Colors.green.shade700 : Colors.black87,
+                      ),
+                    ),
+                  ],
                 ),
 
                 if (!operation.isPaid)

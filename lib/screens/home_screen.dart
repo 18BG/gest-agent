@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/providers.dart';
 import '../services/auth_service.dart';
+import '../services/local_database.dart';
+import '../services/local_data_service.dart';
 import '../models/operation.dart';
 import '../utils/constants.dart';
+import '../widgets/sync_indicator.dart';
 import 'add_operation_screen.dart';
 import 'main_screen.dart';
 
@@ -37,12 +40,37 @@ class _HomeTabState extends ConsumerState<HomeTab> {
     Future.microtask(() => _loadData());
   }
 
+  /// Loads data from local database (offline-first)
+  /// Requirements: 8.1 - Read balances from local database
   Future<void> _loadData() async {
     if (!mounted) return;
     setState(() => _isLoading = true);
 
     try {
-      await ref.read(appStateProvider.notifier).loadAll(force: true);
+      final userId = AuthService.instance.currentUser?.id;
+      
+      // Load balances from local database
+      final balances = await LocalDatabase.instance.getBalances();
+      ref.read(appStateProvider.notifier).setBalances(
+        uvBalance: balances.uvBalance,
+        cashBalance: balances.cashBalance,
+        totalDebts: balances.totalDebts,
+      );
+      
+      // Load operations from local database
+      final operations = await LocalDataService.instance.getOperations(userId: userId);
+      ref.read(appStateProvider.notifier).setOperations(operations);
+      
+      // Load clients from local database
+      final clients = await LocalDataService.instance.getClients(userId: userId);
+      ref.read(appStateProvider.notifier).setClients(clients);
+      
+      // Calculate total debts from clients (sum of positive balances)
+      final totalDebts = clients
+          .where((c) => c.balance > 0)
+          .fold(0.0, (sum, c) => sum + c.balance);
+      ref.read(appStateProvider.notifier).setBalances(totalDebts: totalDebts);
+      
       if (mounted) {
         setState(() => _isLoading = false);
       }
@@ -93,6 +121,8 @@ class _HomeTabState extends ConsumerState<HomeTab> {
       foregroundColor: WaveColors.white,
       elevation: 0,
       actions: [
+        // Indicateur de synchronisation (Requirements 11.3)
+        const SyncIndicator(),
         Padding(
           padding: const EdgeInsets.only(right: 8),
           child: Badge(

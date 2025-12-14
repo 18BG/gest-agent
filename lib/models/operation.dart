@@ -52,6 +52,13 @@ class Operation {
   final bool isPaid;
   final String userId;
   final DateTime createdAt;
+  final DateTime? updatedAt;
+  
+  // Local sync fields
+  final String localId;           // UUID generated locally
+  final String? pbId;             // PocketBase ID (null until synced)
+  final String? clientLocalId;    // Local client ID for offline reference
+  final String syncStatus;        // 'synced', 'pending', 'failed'
 
   Operation({
     required this.id,
@@ -61,7 +68,21 @@ class Operation {
     required this.isPaid,
     required this.userId,
     required this.createdAt,
-  });
+    this.updatedAt,
+    String? localId,
+    this.pbId,
+    this.clientLocalId,
+    this.syncStatus = 'synced',
+  }) : localId = localId ?? id;
+  
+  /// Check if operation is synced with server
+  bool get isSynced => pbId != null && syncStatus == 'synced';
+  
+  /// Check if operation has pending changes
+  bool get isPending => syncStatus == 'pending';
+  
+  /// Check if operation sync failed
+  bool get isFailed => syncStatus == 'failed';
 
   /// Crée une Operation depuis un record PocketBase
   factory Operation.fromJson(Map<String, dynamic> json) {
@@ -100,6 +121,42 @@ class Operation {
     };
   }
 
+  /// Convertit en Map pour SQLite local
+  Map<String, dynamic> toSQLite() {
+    return {
+      'localId': localId,
+      'pbId': pbId,
+      'clientLocalId': clientLocalId,
+      'type': type.name,
+      'amount': amount,
+      'isPaid': isPaid ? 1 : 0,
+      'userId': userId,
+      'createdAt': createdAt.toIso8601String(),
+      'updatedAt': updatedAt?.toIso8601String(),
+      'syncStatus': syncStatus,
+    };
+  }
+
+  /// Crée une Operation depuis un record SQLite
+  factory Operation.fromSQLite(Map<String, dynamic> map) {
+    return Operation(
+      id: map['localId'] as String,
+      localId: map['localId'] as String,
+      pbId: map['pbId'] as String?,
+      clientId: map['clientLocalId'] as String?,
+      clientLocalId: map['clientLocalId'] as String?,
+      type: OperationType.fromString(map['type'] as String),
+      amount: (map['amount'] as num).toDouble(),
+      isPaid: (map['isPaid'] as int) == 1,
+      userId: map['userId'] as String,
+      createdAt: DateTime.parse(map['createdAt'] as String),
+      updatedAt: map['updatedAt'] != null 
+          ? DateTime.parse(map['updatedAt'] as String) 
+          : null,
+      syncStatus: map['syncStatus'] as String? ?? 'pending',
+    );
+  }
+
   /// Crée une copie avec des modifications
   Operation copyWith({
     String? id,
@@ -109,6 +166,11 @@ class Operation {
     bool? isPaid,
     String? userId,
     DateTime? createdAt,
+    DateTime? updatedAt,
+    String? localId,
+    String? pbId,
+    String? clientLocalId,
+    String? syncStatus,
   }) {
     return Operation(
       id: id ?? this.id,
@@ -118,6 +180,11 @@ class Operation {
       isPaid: isPaid ?? this.isPaid,
       userId: userId ?? this.userId,
       createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      localId: localId ?? this.localId,
+      pbId: pbId ?? this.pbId,
+      clientLocalId: clientLocalId ?? this.clientLocalId,
+      syncStatus: syncStatus ?? this.syncStatus,
     );
   }
 
@@ -130,19 +197,21 @@ class Operation {
       identical(this, other) ||
       other is Operation &&
           runtimeType == other.runtimeType &&
-          id == other.id &&
-          clientId == other.clientId &&
+          localId == other.localId &&
+          clientLocalId == other.clientLocalId &&
           type == other.type &&
           amount == other.amount &&
           isPaid == other.isPaid &&
-          userId == other.userId;
+          userId == other.userId &&
+          syncStatus == other.syncStatus;
 
   @override
   int get hashCode =>
-      id.hashCode ^
-      clientId.hashCode ^
+      localId.hashCode ^
+      clientLocalId.hashCode ^
       type.hashCode ^
       amount.hashCode ^
       isPaid.hashCode ^
-      userId.hashCode;
+      userId.hashCode ^
+      syncStatus.hashCode;
 }

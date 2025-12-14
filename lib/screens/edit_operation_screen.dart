@@ -4,7 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/operation.dart';
 import '../models/client.dart';
 import '../providers/providers.dart';
-import '../services/database_service.dart';
+import '../services/local_data_service.dart';
+import '../services/auth_service.dart';
 import '../utils/constants.dart';
 import '../widgets/client_search_field.dart';
 
@@ -35,19 +36,24 @@ class _EditOperationScreenState extends ConsumerState<EditOperationScreen> {
     _isPaid = widget.operation.isPaid;
     _amountController.text = widget.operation.amount.toStringAsFixed(0);
     
-    // Charger les clients et trouver le client associé
-    Future.microtask(() {
-      ref.read(appStateProvider.notifier).loadClients().then((_) {
-        if (mounted && widget.operation.clientId != null) {
-          final client = ref.read(appStateProvider).clients
-              .where((c) => c.id == widget.operation.clientId)
-              .firstOrNull;
-          if (client != null) {
-            setState(() => _selectedClient = client);
-          }
-        }
-      });
-    });
+    // Load clients from local database and find associated client
+    Future.microtask(() => _loadClients());
+  }
+
+  /// Loads clients from local database
+  Future<void> _loadClients() async {
+    final userId = AuthService.instance.currentUser?.id;
+    final clients = await LocalDataService.instance.getClients(userId: userId);
+    ref.read(appStateProvider.notifier).setClients(clients);
+    
+    // Find the associated client using localId or clientId
+    if (mounted && (widget.operation.clientLocalId != null || widget.operation.clientId != null)) {
+      final clientId = widget.operation.clientLocalId ?? widget.operation.clientId;
+      final client = clients.where((c) => c.localId == clientId || c.id == clientId).firstOrNull;
+      if (client != null) {
+        setState(() => _selectedClient = client);
+      }
+    }
   }
 
   @override
@@ -56,6 +62,8 @@ class _EditOperationScreenState extends ConsumerState<EditOperationScreen> {
     super.dispose();
   }
 
+  /// Saves operation using LocalDataService (offline-first)
+  /// Requirements: 7.4 - Update operation with balance recalculation
   Future<void> _saveOperation() async {
     if (_isLoading) return;
     if (!_formKey.currentState!.validate()) return;
@@ -64,39 +72,29 @@ class _EditOperationScreenState extends ConsumerState<EditOperationScreen> {
 
     try {
       final newAmount = double.parse(_amountController.text.replaceAll(' ', ''));
-      final oldAmount = widget.operation.amount;
-      final wasNotPaid = !widget.operation.isPaid;
-      final isNowNotPaid = !_isPaid;
-      final oldClientId = widget.operation.clientId;
-      final newClientId = _selectedClient?.id;
 
-      await _adjustClientBalances(
-        oldClientId: oldClientId,
-        newClientId: newClientId,
-        oldAmount: oldAmount,
-        newAmount: newAmount,
-        wasNotPaid: wasNotPaid,
-        isNowNotPaid: isNowNotPaid,
-      );
-
+      // Create updated operation with clientLocalId for offline reference
       final updatedOperation = widget.operation.copyWith(
         type: _selectedType,
         amount: newAmount,
         isPaid: _isPaid,
-        clientId: newClientId,
+        clientId: _selectedClient?.id,
+        clientLocalId: _selectedClient?.localId,
       );
 
-      await DatabaseService.instance.updateOperation(updatedOperation);
-      ref.read(appStateProvider.notifier).updateOperation(updatedOperation);
+      // Use LocalDataService for offline-first update
+      // This handles balance recalculation and sync queue automatically
+      final savedOperation = await LocalDataService.instance.updateOperation(updatedOperation);
+      ref.read(appStateProvider.notifier).updateOperation(savedOperation);
+
+      // Reload clients to get updated balances
+      final userId = AuthService.instance.currentUser?.id;
+      final clients = await LocalDataService.instance.getClients(userId: userId);
+      ref.read(appStateProvider.notifier).setClients(clients);
 
       if (mounted) {
         _showSuccess('Opération modifiée');
         Navigator.pop(context, true);
-      }
-    } on DatabaseException catch (e) {
-      if (mounted) {
-        setState(() => _isLoading = false);
-        _showError(e.userMessage);
       }
     } catch (e) {
       if (mounted) {
@@ -106,60 +104,8 @@ class _EditOperationScreenState extends ConsumerState<EditOperationScreen> {
     }
   }
 
-  Future<void> _adjustClientBalances({
-    required String? oldClientId,
-    required String? newClientId,
-    required double oldAmount,
-    required double newAmount,
-    required bool wasNotPaid,
-    required bool isNowNotPaid,
-  }) async {
-    if (oldClientId == newClientId && oldClientId != null) {
-      if (wasNotPaid && !isNowNotPaid) {
-        final client = await DatabaseService.instance.getClient(oldClientId);
-        if (client != null) {
-          final newBalance = client.balance - oldAmount;
-          await DatabaseService.instance.updateClientBalance(oldClientId, newBalance);
-          ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
-        }
-      } else if (!wasNotPaid && isNowNotPaid) {
-        final client = await DatabaseService.instance.getClient(oldClientId);
-        if (client != null) {
-          final newBalance = client.balance + newAmount;
-          await DatabaseService.instance.updateClientBalance(oldClientId, newBalance);
-          ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
-        }
-      } else if (wasNotPaid && isNowNotPaid && oldAmount != newAmount) {
-        final client = await DatabaseService.instance.getClient(oldClientId);
-        if (client != null) {
-          final difference = newAmount - oldAmount;
-          final newBalance = client.balance + difference;
-          await DatabaseService.instance.updateClientBalance(oldClientId, newBalance);
-          ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
-        }
-      }
-      return;
-    }
-
-    if (wasNotPaid && oldClientId != null) {
-      final oldClient = await DatabaseService.instance.getClient(oldClientId);
-      if (oldClient != null) {
-        final newBalance = oldClient.balance - oldAmount;
-        await DatabaseService.instance.updateClientBalance(oldClientId, newBalance);
-        ref.read(appStateProvider.notifier).updateClient(oldClient.copyWith(balance: newBalance));
-      }
-    }
-
-    if (isNowNotPaid && newClientId != null) {
-      final newClient = await DatabaseService.instance.getClient(newClientId);
-      if (newClient != null) {
-        final newBalance = newClient.balance + newAmount;
-        await DatabaseService.instance.updateClientBalance(newClientId, newBalance);
-        ref.read(appStateProvider.notifier).updateClient(newClient.copyWith(balance: newBalance));
-      }
-    }
-  }
-
+  /// Deletes operation using LocalDataService (offline-first)
+  /// Requirements: 7.5 - Delete operation with balance reversal
   Future<void> _deleteOperation() async {
     if (_isDeleting) return;
 
@@ -187,26 +133,19 @@ class _EditOperationScreenState extends ConsumerState<EditOperationScreen> {
     setState(() => _isDeleting = true);
 
     try {
-      if (!widget.operation.isPaid && widget.operation.clientId != null) {
-        final client = await DatabaseService.instance.getClient(widget.operation.clientId!);
-        if (client != null) {
-          final newBalance = client.balance - widget.operation.amount;
-          await DatabaseService.instance.updateClientBalance(widget.operation.clientId!, newBalance);
-          ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
-        }
-      }
+      // Use LocalDataService for offline-first deletion
+      // This handles balance reversal and sync queue automatically
+      await LocalDataService.instance.deleteOperation(widget.operation.localId);
+      ref.read(appStateProvider.notifier).removeOperation(widget.operation.localId);
 
-      await DatabaseService.instance.deleteOperation(widget.operation.id);
-      ref.read(appStateProvider.notifier).removeOperation(widget.operation.id);
+      // Reload clients to get updated balances
+      final userId = AuthService.instance.currentUser?.id;
+      final clients = await LocalDataService.instance.getClients(userId: userId);
+      ref.read(appStateProvider.notifier).setClients(clients);
 
       if (mounted) {
         _showSuccess('Opération supprimée');
         Navigator.pop(context, true);
-      }
-    } on DatabaseException catch (e) {
-      if (mounted) {
-        setState(() => _isDeleting = false);
-        _showError(e.userMessage);
       }
     } catch (e) {
       if (mounted) {

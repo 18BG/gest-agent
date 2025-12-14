@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/user.dart';
 import 'database_service.dart';
+import 'local_database.dart';
+import 'sync_engine.dart';
 
 /// Types d'erreurs d'authentification
 enum AuthErrorType {
@@ -217,15 +220,24 @@ class AuthService {
   }
 
   /// Déconnecte l'utilisateur courant
+  /// Arrête le SyncEngine et efface les données locales
   /// 
-  /// Requirements: 1.4
+  /// Requirements: 1.4, 1.5, 4.1
   Future<void> logout() async {
-   // Effacer la session persistée
-   await _clearPersistedSession();
+    // Stop SyncEngine first to prevent any pending sync operations
+    // Requirements: 4.1 - Stop SyncEngine on logout
+    SyncEngine.instance.stop();
+    
+    // Clear all local data (clients, operations, sync_queue, etc.)
+    // Requirements: 1.5 - Clear LocalDatabase on logout
+    await LocalDatabase.instance.clearAll();
+    
+    // Clear persisted session
+    await _clearPersistedSession();
+    
+    // Clear PocketBase auth store
     _pb.authStore.clear();
     _currentUser = null;
-    
-  
   }
 
   /// Vérifie et restaure la session existante
@@ -352,4 +364,163 @@ class AuthService {
       // Silencieux
     }
   }
+
+  /// Vérifie la validité du token avec le serveur
+  /// Appelé lors de la reprise de l'app et lors de la reconnexion réseau
+  /// 
+  /// Requirements: 10.1
+  Future<TokenValidationResult> verifyToken() async {
+    // Check if we have a session first
+    if (!_pb.authStore.isValid || _pb.authStore.record == null) {
+      return TokenValidationResult.noSession;
+    }
+
+    // Check network connectivity
+    final connectivityResult = await Connectivity().checkConnectivity();
+    final isOnline = !connectivityResult.contains(ConnectivityResult.none);
+
+    if (!isOnline) {
+      // Offline - can't verify, assume valid for now
+      return TokenValidationResult.offlineAssumeValid;
+    }
+
+    try {
+      // Try to refresh the token with the server
+      final authData = await _pb.collection('users').authRefresh()
+          .timeout(const Duration(seconds: authTimeout));
+
+      if (_pb.authStore.isValid && _pb.authStore.record != null) {
+        _currentUser = User.fromJson(_pb.authStore.record!.toJson());
+        DatabaseService.instance.setCurrentUser(_currentUser!.id);
+        
+        // Update persisted session
+        await _persistSession(authData.token, authData.record.toJson());
+        
+        // Update sync_status to mark token as valid
+        await _updateTokenValidStatus(true);
+        
+        return TokenValidationResult.valid;
+      }
+      
+      return TokenValidationResult.invalid;
+    } on TimeoutException {
+      // Network timeout - assume valid
+      return TokenValidationResult.offlineAssumeValid;
+    } on SocketException {
+      // No network - assume valid
+      return TokenValidationResult.offlineAssumeValid;
+    } on ClientException catch (e) {
+      if (e.statusCode == 0 || e.originalError is SocketException) {
+        // Network error - assume valid
+        return TokenValidationResult.offlineAssumeValid;
+      }
+      
+      // 401/403 = token expired or invalid
+      if (e.statusCode == 401 || e.statusCode == 403) {
+        await _handleTokenExpired();
+        return TokenValidationResult.expired;
+      }
+      
+      // Other server errors - assume valid
+      return TokenValidationResult.offlineAssumeValid;
+    } catch (e) {
+      // Unknown error - assume valid
+      return TokenValidationResult.offlineAssumeValid;
+    }
+  }
+
+  /// Gère l'expiration du token
+  /// Met à jour sync_status et arrête le SyncEngine
+  /// 
+  /// Requirements: 10.2
+  Future<void> _handleTokenExpired() async {
+    // Update sync_status to mark token as invalid
+    await _updateTokenValidStatus(false);
+    
+    // Stop the sync engine
+    SyncEngine.instance.stop();
+  }
+
+  /// Met à jour le statut de validité du token dans sync_status
+  Future<void> _updateTokenValidStatus(bool isValid) async {
+    try {
+      final db = await LocalDatabase.instance.database;
+      await db.update(
+        'sync_status',
+        {
+          'tokenValid': isValid ? 1 : 0,
+          'updatedAt': DateTime.now().toIso8601String(),
+        },
+        where: 'id = 1',
+      );
+    } catch (e) {
+      // Silently fail - not critical
+    }
+  }
+
+  /// Re-login après expiration du token
+  /// Préserve les données locales et reprend la synchronisation
+  /// Vérifie que c'est le même utilisateur qui se reconnecte
+  /// 
+  /// Requirements: 10.4, 10.5
+  Future<LoginResult> relogin(String phone, String pin) async {
+    // Store the previous user ID to verify same user is logging back in
+    final previousUserId = _currentUser?.id;
+    
+    try {
+      final normalizedPhone = phone.replaceAll(' ', '');
+      
+      final authData = await _pb.collection('users').authWithPassword(
+        '$normalizedPhone@gestagent.com',
+        pin,
+      ).timeout(const Duration(seconds: authTimeout));
+      
+      final newUser = User.fromJson(authData.record.toJson());
+      
+      // Verify same user is logging back in to preserve data integrity
+      // If different user, we need to clear local data first
+      if (previousUserId != null && previousUserId != newUser.id) {
+        // Different user - clear local data before proceeding
+        await LocalDatabase.instance.clearAll();
+      }
+      
+      _currentUser = newUser;
+      DatabaseService.instance.setCurrentUser(_currentUser!.id);
+      
+      // Persist the new session
+      await _persistSession(authData.token, authData.record.toJson());
+      
+      // Update sync_status to mark token as valid
+      await _updateTokenValidStatus(true);
+      
+      // Resume sync engine - will process pending queue items
+      // Requirements: 10.4 - Resume sync from where it stopped
+      SyncEngine.instance.start();
+      
+      return LoginResult.success();
+    } on TimeoutException {
+      return LoginResult.failure(AuthErrorType.timeout);
+    } on SocketException {
+      return LoginResult.failure(AuthErrorType.network);
+    } on ClientException catch (e) {
+      if (e.statusCode == 0 || e.originalError is SocketException) {
+        return LoginResult.failure(AuthErrorType.serverDown);
+      }
+      if (e.statusCode == 400 || e.statusCode == 401) {
+        return LoginResult.failure(AuthErrorType.invalidCredentials);
+      }
+      return LoginResult.failure(AuthErrorType.unknown, e.toString());
+    } catch (e) {
+      return LoginResult.failure(AuthErrorType.unknown, e.toString());
+    }
+  }
+}
+
+/// Résultat de la vérification du token
+enum TokenValidationResult {
+  valid,              // Token valide et rafraîchi
+  expired,            // Token expiré (401/403)
+  invalid,            // Token invalide
+  offlineAssumeValid, // Pas de connexion, on assume valide
+  noSession,          // Pas de session
 }

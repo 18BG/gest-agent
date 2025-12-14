@@ -4,7 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/operation.dart';
 import '../models/client.dart';
 import '../providers/providers.dart';
-import '../services/database_service.dart';
+import '../services/local_data_service.dart';
 import '../services/auth_service.dart';
 import '../services/notification_service.dart';
 import '../utils/constants.dart';
@@ -32,7 +32,14 @@ class _AddOperationScreenState extends ConsumerState<AddOperationScreen> {
   @override
   void initState() {
     super.initState();
-    Future.microtask(() => ref.read(appStateProvider.notifier).loadClients());
+    Future.microtask(() => _loadClients());
+  }
+
+  /// Loads clients from local database for selection
+  Future<void> _loadClients() async {
+    final userId = AuthService.instance.currentUser?.id;
+    final clients = await LocalDataService.instance.getClients(userId: userId);
+    ref.read(appStateProvider.notifier).setClients(clients);
   }
 
   @override
@@ -41,6 +48,8 @@ class _AddOperationScreenState extends ConsumerState<AddOperationScreen> {
     super.dispose();
   }
 
+  /// Saves operation using LocalDataService (offline-first)
+  /// Requirements: 7.1 - Create operation offline with sync queue
   Future<void> _saveOperation() async {
     if (_selectedType == OperationType.paiementClient) {
       _showError('Rendez-vous dans la rubrique du client pour ajouter un paiement');
@@ -61,9 +70,11 @@ class _AddOperationScreenState extends ConsumerState<AddOperationScreen> {
       final amount = double.parse(_amountController.text.replaceAll(' ', ''));
       final userId = AuthService.instance.currentUser?.id ?? '';
 
+      // Create operation with clientLocalId for offline reference
       final operation = Operation(
         id: '',
         clientId: isAppro ? null : _selectedClient?.id,
+        clientLocalId: isAppro ? null : _selectedClient?.localId,
         type: _selectedType,
         amount: amount,
         isPaid: isAppro ? true : _isPaid,
@@ -71,21 +82,26 @@ class _AddOperationScreenState extends ConsumerState<AddOperationScreen> {
         createdAt: DateTime.now(),
       );
 
-      final createdOp = await DatabaseService.instance.createOperation(operation);
+      // Use LocalDataService for offline-first creation
+      // This handles balance updates and sync queue automatically
+      final createdOp = await LocalDataService.instance.createOperation(operation);
 
+      ref.read(appStateProvider.notifier).addOperation(createdOp);
+
+      // Reload clients to get updated balances
+      final clients = await LocalDataService.instance.getClients(userId: userId);
+      ref.read(appStateProvider.notifier).setClients(clients);
+
+      // Check debt threshold for notifications
       if (!isAppro && !_isPaid && _selectedClient != null) {
-        final newBalance = _selectedClient!.balance + amount;
-        await DatabaseService.instance.updateClientBalance(_selectedClient!.id, newBalance);
-
-        final updatedClient = _selectedClient!.copyWith(balance: newBalance);
-        ref.read(appStateProvider.notifier).updateClient(updatedClient);
-
-        if (newBalance > 0) {
+        final updatedClient = clients.firstWhere(
+          (c) => c.localId == _selectedClient!.localId,
+          orElse: () => _selectedClient!,
+        );
+        if (updatedClient.balance > 0) {
           await NotificationService.instance.checkDebtThreshold(updatedClient);
         }
       }
-
-      ref.read(appStateProvider.notifier).addOperation(createdOp);
 
       await NotificationService.instance.showOperationConfirmation(
         operationType: _selectedType.label,
@@ -94,13 +110,9 @@ class _AddOperationScreenState extends ConsumerState<AddOperationScreen> {
       );
 
       if (mounted) {
-        _showSuccess('Opération enregistrée');
+        // Show success with sync indicator hint
+        _showSuccess('Opération enregistrée (synchronisation en cours...)');
         Navigator.pop(context, true);
-      }
-    } on DatabaseException catch (e) {
-      if (mounted) {
-        setState(() => _isLoading = false);
-        _showError(e.userMessage);
       }
     } catch (e) {
       if (mounted) {

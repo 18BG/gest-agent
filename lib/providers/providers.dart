@@ -25,7 +25,11 @@ import '../models/client.dart';
 import '../models/operation.dart';
 import '../services/database_service.dart';
 import '../services/auth_service.dart';
+import '../services/local_data_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+// Re-export sync status provider for convenience
+export 'sync_status_provider.dart';
 
 // ============================================
 // APP STATE PROVIDER
@@ -311,6 +315,40 @@ class AppStateNotifier extends Notifier<AppStateData> {
     loadBalances(force: true);
   }
 
+  /// Sets clients directly (for offline-first loading from LocalDataService)
+  /// Requirements: 6.2
+  void setClients(List<Client> clients) {
+    // Sort by balance descending (highest debt first)
+    final sortedClients = List<Client>.from(clients)
+      ..sort((a, b) => b.balance.compareTo(a.balance));
+    state = state.copyWith(
+      clients: sortedClients,
+      isLoadingClients: false,
+      hasMoreClients: false, // Local data doesn't paginate
+    );
+  }
+
+  /// Sets operations directly (for offline-first loading from LocalDataService)
+  /// Requirements: 7.6
+  void setOperations(List<Operation> operations) {
+    state = state.copyWith(
+      operations: operations,
+      isLoadingOperations: false,
+      hasMoreOperations: false, // Local data doesn't paginate
+    );
+  }
+
+  /// Sets balances directly (for offline-first loading from local database)
+  /// Requirements: 8.1
+  void setBalances({double? uvBalance, double? cashBalance, double? totalDebts}) {
+    state = state.copyWith(
+      uvBalance: uvBalance ?? state.uvBalance,
+      cashBalance: cashBalance ?? state.cashBalance,
+      totalDebts: totalDebts ?? state.totalDebts,
+      isLoadingBalances: false,
+    );
+  }
+
   /// Réinitialise l'état (pour déconnexion)
   void clear() {
     state = const AppStateData();
@@ -512,4 +550,18 @@ final capitalDifferenceProvider = Provider<double>((ref) {
   
   if (capital.declaredCapital == null) return 0;
   return capital.declaredCapital! - appState.totalCapital;
+});
+
+
+// ============================================
+// LOCAL DATA SERVICE PROVIDER
+// ============================================
+
+/// Provider pour accéder au LocalDataService
+/// Usage: ref.read(localDataServiceProvider) pour accéder au service
+/// 
+/// Note: LocalDataService est un singleton, ce provider permet
+/// de l'injecter facilement dans les widgets et de faciliter les tests
+final localDataServiceProvider = Provider<LocalDataService>((ref) {
+  return LocalDataService.instance;
 });

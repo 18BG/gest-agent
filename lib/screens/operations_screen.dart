@@ -3,9 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/operation.dart';
 import '../models/client.dart';
 import '../providers/providers.dart';
-import '../services/database_service.dart';
+import '../services/local_data_service.dart';
+import '../services/auth_service.dart';
 import '../utils/constants.dart';
 import '../widgets/operation_tile.dart';
+import '../widgets/sync_indicator.dart';
 import 'edit_operation_screen.dart';
 import 'edit_payment_screen.dart';
 
@@ -33,12 +35,20 @@ class _OperationsScreenState extends ConsumerState<OperationsScreen> {
     Future.microtask(() => _loadData());
   }
 
+  /// Loads operations from local database (offline-first)
+  /// Requirements: 7.6 - Read operations from local database
   Future<void> _loadData() async {
     try {
-      await ref.read(appStateProvider.notifier).loadOperations(force: true);
-      await ref.read(appStateProvider.notifier).loadClients();
-    } on DatabaseException catch (e) {
-      if (mounted) _showError(e.userMessage);
+      final userId = AuthService.instance.currentUser?.id;
+      final localDataService = LocalDataService.instance;
+      
+      // Load operations from local database
+      final operations = await localDataService.getOperations(userId: userId);
+      ref.read(appStateProvider.notifier).setOperations(operations);
+      
+      // Also load clients for filtering
+      final clients = await localDataService.getClients(userId: userId);
+      ref.read(appStateProvider.notifier).setClients(clients);
     } catch (e) {
       if (mounted) _showError('Erreur de chargement');
     }
@@ -99,6 +109,8 @@ class _OperationsScreenState extends ConsumerState<OperationsScreen> {
     );
   }
 
+  /// Deletes an operation using LocalDataService (offline-first)
+  /// Requirements: 7.5 - Delete operation with balance reversal
   Future<void> _deleteOperation(Operation op) async {
     if (_isDeleting) return;
 
@@ -125,26 +137,15 @@ class _OperationsScreenState extends ConsumerState<OperationsScreen> {
     setState(() => _isDeleting = true);
 
     try {
-      if (op.clientId != null) {
-        final client = await DatabaseService.instance.getClient(op.clientId!);
-        if (client != null) {
-          double newBalance = client.balance;
-          
-          if (op.type == OperationType.paiementClient) {
-            newBalance = client.balance + op.amount;
-          } else if (!op.isPaid) {
-            newBalance = client.balance - op.amount;
-          }
-          
-          if (newBalance != client.balance) {
-            await DatabaseService.instance.updateClientBalance(op.clientId!, newBalance);
-            ref.read(appStateProvider.notifier).updateClient(client.copyWith(balance: newBalance));
-          }
-        }
-      }
-
-      await DatabaseService.instance.deleteOperation(op.id);
-      ref.read(appStateProvider.notifier).removeOperation(op.id);
+      // Use LocalDataService for offline-first deletion
+      // This handles balance reversal automatically
+      await LocalDataService.instance.deleteOperation(op.localId);
+      ref.read(appStateProvider.notifier).removeOperation(op.localId);
+      
+      // Reload clients to get updated balances
+      final userId = AuthService.instance.currentUser?.id;
+      final clients = await LocalDataService.instance.getClients(userId: userId);
+      ref.read(appStateProvider.notifier).setClients(clients);
       
       _showSuccess('Supprimé');
     } catch (e) {
@@ -187,6 +188,8 @@ class _OperationsScreenState extends ConsumerState<OperationsScreen> {
         foregroundColor: WaveColors.white,
         elevation: 0,
         actions: [
+          // Indicateur de synchronisation (Requirements 11.3)
+          const SyncIndicator(),
           if (_hasFilters)
             IconButton(
               icon: const Icon(Icons.clear),

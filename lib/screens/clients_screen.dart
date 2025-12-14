@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/client.dart';
 import '../providers/providers.dart';
+import '../services/auth_service.dart';
 import '../utils/constants.dart';
 import '../widgets/client_tile.dart';
+import '../widgets/sync_indicator.dart';
 import 'add_client_screen.dart';
 import 'client_detail_screen.dart';
 
@@ -33,9 +35,16 @@ class _ClientsScreenState extends ConsumerState<ClientsScreen> {
     super.dispose();
   }
 
+  /// Loads clients from local database (offline-first)
+  /// Requirements: 6.2 - Read clients from local database
   Future<void> _loadClients() async {
     try {
-      await ref.read(appStateProvider.notifier).loadClients(force: true);
+      final userId = AuthService.instance.currentUser?.id;
+      final localDataService = ref.read(localDataServiceProvider);
+      final clients = await localDataService.getClients(userId: userId);
+      
+      // Update the app state with local clients
+      ref.read(appStateProvider.notifier).setClients(clients);
     } catch (e) {
       if (mounted) _showError('Erreur de chargement des clients');
     }
@@ -116,6 +125,8 @@ class _ClientsScreenState extends ConsumerState<ClientsScreen> {
       foregroundColor: WaveColors.white,
       elevation: 0,
       actions: [
+        // Indicateur de synchronisation (Requirements 11.3)
+        const SyncIndicator(),
         IconButton(
           icon: const Icon(Icons.refresh),
           onPressed: _loadClients,

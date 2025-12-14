@@ -450,7 +450,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Déconnexion'),
-        content: const Text('Voulez-vous vraiment vous déconnecter ?'),
+        content: const Text('Voulez-vous vraiment vous déconnecter ?\n\nVos données locales seront supprimées.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -467,7 +467,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (confirm == true && mounted) {
       setState(() => _isLoggingOut = true);
       
+      // Logout from auth service (handles SyncEngine.stop() and LocalDatabase.clearAll())
+      // Requirements: 1.4, 1.5, 4.1
       await AuthService.instance.logout();
+      
+      // Clear app state
       ref.read(appStateProvider.notifier).clear();
       ref.read(capitalStateProvider.notifier).clear();
       

@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gest_agent/app.dart';
 import '../services/auth_service.dart';
+import '../services/initial_sync_service.dart';
+import '../services/local_database.dart';
+import '../services/sync_engine.dart';
 import '../utils/constants.dart';
 import 'signup_screen.dart';
 
@@ -20,6 +23,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _pinController = TextEditingController();
   bool _isLoading = false;
   bool _obscurePin = true;
+  String? _syncStatus; // Status message during sync
 
   @override
   void dispose() {
@@ -31,7 +35,10 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _login() async {
     if (!_formKey.currentState!.validate()) return;
 
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _syncStatus = 'Connexion...';
+    });
 
     final result = await AuthService.instance.login(
       _phoneController.text.trim(),
@@ -39,16 +46,109 @@ class _LoginScreenState extends State<LoginScreen> {
     );
 
     if (!mounted) return;
-    setState(() => _isLoading = false);
 
-    if (result.success) {
+    if (!result.success) {
+      setState(() {
+        _isLoading = false;
+        _syncStatus = null;
+      });
+      _showError(result.userMessage);
+      return;
+    }
+
+    // Login successful, now perform initial sync
+    await _performInitialSync();
+  }
+
+  /// Performs initial data sync after successful login.
+  /// Requirements: 9.1, 9.2, 9.3, 9.4, 4.1
+  Future<void> _performInitialSync() async {
+    setState(() => _syncStatus = 'Synchronisation des données...');
+
+    // Initialize local database (should already be initialized in main.dart,
+    // but ensure it's ready)
+    await LocalDatabase.instance.init();
+
+    // Perform initial sync
+    final syncResult = await InitialSyncService.instance.performInitialSync();
+
+    if (!mounted) return;
+
+    if (syncResult.success) {
+      // Start SyncEngine after successful login and initial sync
+      // Requirements: 4.1 - SyncEngine starts automatically after login
+      SyncEngine.instance.start();
+      
+      setState(() {
+        _isLoading = false;
+        _syncStatus = null;
+      });
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(builder: (_) => const AgentApp()),
       );
     } else {
-      _showError(result.userMessage);
+      // Show error with retry option
+      _showSyncErrorDialog(syncResult.errorMessage ?? 'Erreur de synchronisation');
     }
+  }
+
+  /// Shows a dialog when initial sync fails, allowing retry.
+  /// Requirements: 9.4
+  void _showSyncErrorDialog(String errorMessage) {
+    setState(() {
+      _isLoading = false;
+      _syncStatus = null;
+    });
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('Erreur de synchronisation'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(errorMessage),
+            const SizedBox(height: 16),
+            const Text(
+              'Vérifiez votre connexion internet et réessayez.',
+              style: TextStyle(
+                fontSize: 14,
+                color: WaveColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              // Logout and stay on login screen
+              AuthService.instance.logout();
+            },
+            child: const Text('Annuler'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(context);
+              // Retry sync
+              setState(() {
+                _isLoading = true;
+                _syncStatus = 'Nouvelle tentative...';
+              });
+              _performInitialSync();
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: WaveColors.primary,
+              foregroundColor: WaveColors.white,
+            ),
+            child: const Text('Réessayer'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _showError(String message) {
@@ -210,32 +310,48 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Widget _buildLoginButton() {
-    return SizedBox(
-      height: 50,
-      child: ElevatedButton(
-        onPressed: _isLoading ? null : _login,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: WaveColors.primary,
-          foregroundColor: WaveColors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-          elevation: 0,
-        ),
-        child: _isLoading
-            ? const SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(WaveColors.white),
-                ),
-              )
-            : const Text(
-                'Se connecter',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+    return Column(
+      children: [
+        SizedBox(
+          height: 50,
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: _isLoading ? null : _login,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: WaveColors.primary,
+              foregroundColor: WaveColors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
               ),
-      ),
+              elevation: 0,
+            ),
+            child: _isLoading
+                ? const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(WaveColors.white),
+                    ),
+                  )
+                : const Text(
+                    'Se connecter',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+          ),
+        ),
+        // Show sync status message
+        if (_syncStatus != null) ...[
+          const SizedBox(height: 12),
+          Text(
+            _syncStatus!,
+            style: const TextStyle(
+              fontSize: 14,
+              color: WaveColors.textSecondary,
+            ),
+          ),
+        ],
+      ],
     );
   }
 

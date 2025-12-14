@@ -1,17 +1,22 @@
 import 'package:flutter/material.dart';
 import '../models/client.dart';
 import '../utils/constants.dart';
+import 'sync_status_badge.dart';
 
 /// Widget réutilisable pour afficher une ligne de client dans une liste
 /// Affiche dette (rouge), crédit (bleu) ou à jour (vert)
+/// Requirements: 6.5 - Shows sync status badge for pending items
 class ClientTile extends StatelessWidget {
   final Client client;
   final VoidCallback? onTap;
+  /// Whether to show the sync status badge (default: true)
+  final bool showSyncBadge;
 
   const ClientTile({
     super.key,
     required this.client,
     this.onTap,
+    this.showSyncBadge = true,
   });
 
   /// Formate un montant en FCFA
@@ -114,13 +119,23 @@ class ClientTile extends StatelessWidget {
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Text(
-                  statusText,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                    color: statusColor,
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Sync status badge (Requirements 6.5, 11.1)
+                    if (showSyncBadge && client.syncStatus != 'synced') ...[
+                      SyncStatusBadge(syncStatus: client.syncStatus),
+                      const SizedBox(width: 6),
+                    ],
+                    Text(
+                      statusText,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                        color: statusColor,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),

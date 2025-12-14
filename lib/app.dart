@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'providers/providers.dart';
 import 'screens/login_screen.dart';
 import 'screens/home_screen.dart';
 import 'services/auth_service.dart';
 import 'services/database_service.dart';
+import 'services/sync_engine.dart';
 import 'utils/constants.dart';
 
 /// Main application widget
@@ -33,10 +35,14 @@ class _AgentAppState extends ConsumerState<AgentApp> {
     // Vérifier la session
     final sessionStatus = await AuthService.instance.checkSession();
 
-    // Charger le capital si connecté
-    if (sessionStatus == SessionStatus.valid) {
+    // Charger le capital et démarrer SyncEngine si connecté
+    if (sessionStatus == SessionStatus.valid || sessionStatus == SessionStatus.validOffline) {
       // ref.read() pour les actions (pas de rebuild)
       await ref.read(capitalStateProvider.notifier).load();
+      
+      // Start SyncEngine for existing valid sessions
+      // Requirements: 4.1 - SyncEngine starts automatically when app starts with valid session
+      SyncEngine.instance.start();
     }
 
     setState(() {
@@ -159,9 +165,9 @@ class _AgentAppState extends ConsumerState<AgentApp> {
 
     switch (_sessionStatus) {
       case SessionStatus.valid:
-        return const HomeScreen();
+        return const _TokenExpirationWrapper(child: HomeScreen());
       case SessionStatus.validOffline:
-        return _OfflineHomeWrapper(onRetry: _retryConnection);
+        return _TokenExpirationWrapper(child: _OfflineHomeWrapper(onRetry: _retryConnection));
       case SessionStatus.expired:
       case SessionStatus.noSession:
         return const LoginScreen();
@@ -209,6 +215,320 @@ class _OfflineHomeWrapper extends StatelessWidget {
           ),
         ),
         const Expanded(child: HomeScreen()),
+      ],
+    );
+  }
+}
+
+/// Wrapper qui surveille l'expiration du token et affiche le dialogue de re-connexion
+/// Requirements: 10.3
+class _TokenExpirationWrapper extends ConsumerStatefulWidget {
+  final Widget child;
+
+  const _TokenExpirationWrapper({required this.child});
+
+  @override
+  ConsumerState<_TokenExpirationWrapper> createState() => _TokenExpirationWrapperState();
+}
+
+class _TokenExpirationWrapperState extends ConsumerState<_TokenExpirationWrapper> {
+  bool _isDialogShowing = false;
+
+  @override
+  Widget build(BuildContext context) {
+    // Watch the needsRelogin provider
+    final needsRelogin = ref.watch(needsReloginProvider);
+
+    // Show dialog when token is invalid
+    if (needsRelogin && !_isDialogShowing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _showReloginDialog();
+      });
+    }
+
+    return widget.child;
+  }
+
+  /// Affiche le dialogue de re-connexion
+  /// Requirements: 10.3
+  void _showReloginDialog() {
+    if (_isDialogShowing) return;
+    _isDialogShowing = true;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => _ReloginDialog(
+        onReloginSuccess: () {
+          _isDialogShowing = false;
+          Navigator.of(context).pop();
+          // Refresh sync status
+          ref.read(syncStatusProvider.notifier).refresh();
+        },
+        onLogout: () {
+          _isDialogShowing = false;
+          Navigator.of(context).pop();
+          _performLogout();
+        },
+      ),
+    );
+  }
+
+  Future<void> _performLogout() async {
+    // Logout handles SyncEngine.stop() and LocalDatabase.clearAll()
+    // Requirements: 1.4, 1.5, 4.1
+    await AuthService.instance.logout();
+    if (mounted) {
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const LoginScreen()),
+        (route) => false,
+      );
+    }
+  }
+}
+
+/// Dialogue de re-connexion
+/// Requirements: 10.3, 10.4
+class _ReloginDialog extends StatefulWidget {
+  final VoidCallback onReloginSuccess;
+  final VoidCallback onLogout;
+
+  const _ReloginDialog({
+    required this.onReloginSuccess,
+    required this.onLogout,
+  });
+
+  @override
+  State<_ReloginDialog> createState() => _ReloginDialogState();
+}
+
+class _ReloginDialogState extends State<_ReloginDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _phoneController = TextEditingController();
+  final _pinController = TextEditingController();
+  bool _isLoading = false;
+  bool _obscurePin = true;
+  String? _errorMessage;
+  String? _originalPhone;
+  bool _isDifferentUser = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Pre-fill phone number from current user if available
+    final currentUser = AuthService.instance.currentUser;
+    if (currentUser != null) {
+      // Extract phone from email (format: phone@gestagent.com)
+      final phone = currentUser.email.split('@').first;
+      _phoneController.text = phone;
+      _originalPhone = phone.replaceAll(' ', '');
+    }
+    
+    // Listen for phone changes to detect different user
+    _phoneController.addListener(_checkDifferentUser);
+  }
+  
+  void _checkDifferentUser() {
+    if (_originalPhone == null) return;
+    final currentPhone = _phoneController.text.replaceAll(' ', '');
+    final isDifferent = currentPhone != _originalPhone && currentPhone.length >= 8;
+    if (isDifferent != _isDifferentUser) {
+      setState(() => _isDifferentUser = isDifferent);
+    }
+  }
+
+  @override
+  void dispose() {
+    _phoneController.removeListener(_checkDifferentUser);
+    _phoneController.dispose();
+    _pinController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _relogin() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    final result = await AuthService.instance.relogin(
+      _phoneController.text.trim(),
+      _pinController.text,
+    );
+
+    if (!mounted) return;
+
+    if (result.success) {
+      widget.onReloginSuccess();
+    } else {
+      setState(() {
+        _isLoading = false;
+        _errorMessage = result.userMessage;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Row(
+        children: [
+          Icon(Icons.lock_clock, color: WaveColors.warning, size: 28),
+          const SizedBox(width: 12),
+          const Text('Session expirée'),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Votre session a expiré. Veuillez vous reconnecter pour continuer la synchronisation.',
+                style: TextStyle(color: WaveColors.textSecondary),
+              ),
+              const SizedBox(height: 8),
+              if (!_isDifferentUser)
+                const Text(
+                  'Vos données locales seront préservées.',
+                  style: TextStyle(
+                    color: WaveColors.success,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              if (_isDifferentUser)
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: WaveColors.warning.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.warning_amber, color: WaveColors.warning, size: 16),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Connexion avec un autre compte effacera les données locales non synchronisées.',
+                          style: TextStyle(color: WaveColors.warning, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 20),
+              TextFormField(
+                controller: _phoneController,
+                keyboardType: TextInputType.phone,
+                textInputAction: TextInputAction.next,
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[0-9\s]')),
+                ],
+                decoration: InputDecoration(
+                  labelText: 'Numéro de téléphone',
+                  prefixIcon: const Icon(Icons.phone_outlined),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                validator: (value) {
+                  if (value == null || value.trim().isEmpty) {
+                    return 'Veuillez entrer votre numéro';
+                  }
+                  final digits = value.replaceAll(' ', '');
+                  if (digits.length < 8) {
+                    return 'Numéro invalide';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _pinController,
+                obscureText: _obscurePin,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.done,
+                maxLength: 5,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(5),
+                ],
+                onFieldSubmitted: (_) => _relogin(),
+                decoration: InputDecoration(
+                  labelText: 'Code PIN',
+                  prefixIcon: const Icon(Icons.lock_outlined),
+                  counterText: '',
+                  suffixIcon: IconButton(
+                    icon: Icon(_obscurePin ? Icons.visibility_off : Icons.visibility),
+                    onPressed: () => setState(() => _obscurePin = !_obscurePin),
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                validator: (value) {
+                  if (value == null || value.isEmpty) {
+                    return 'Veuillez entrer votre code PIN';
+                  }
+                  if (value.length != 5) {
+                    return 'Le code PIN doit contenir 5 chiffres';
+                  }
+                  return null;
+                },
+              ),
+              if (_errorMessage != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: WaveColors.error.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.error_outline, color: WaveColors.error, size: 16),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _errorMessage!,
+                          style: const TextStyle(color: WaveColors.error, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isLoading ? null : widget.onLogout,
+          child: const Text('Déconnexion'),
+        ),
+        ElevatedButton(
+          onPressed: _isLoading ? null : _relogin,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: WaveColors.primary,
+            foregroundColor: WaveColors.white,
+          ),
+          child: _isLoading
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(WaveColors.white),
+                  ),
+                )
+              : const Text('Se reconnecter'),
+        ),
       ],
     );
   }
